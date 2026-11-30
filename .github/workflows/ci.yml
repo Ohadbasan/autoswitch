@@ -11,19 +11,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run install.sh on macOS
-        run: ./install.sh
-
-      - name: Verify autoswitch CLI is on PATH and works
+      - name: Run install.sh on macOS (simulating stock macOS PATH without ~/.local/bin)
         run: |
-          command -v autoswitch
-          autoswitch test "akuo gkho"
-          autoswitch test "יקךךם"
+          CLEAN_PATH="$(echo "$PATH" | tr ':' '\n' | grep -v '\.local/bin' | paste -sd ':' -)"
+          PATH="$CLEAN_PATH" ./install.sh
+
+      - name: Verify autoswitch CLI is on stock PATH (via /opt/homebrew/bin symlink) and works
+        run: |
+          CLEAN_PATH="$(echo "$PATH" | tr ':' '\n' | grep -v '\.local/bin' | paste -sd ':' -)"
+          PATH="$CLEAN_PATH" command -v autoswitch
+          PATH="$CLEAN_PATH" autoswitch test "akuo gkho"
+          PATH="$CLEAN_PATH" autoswitch test "יקךךם"
 
       - name: Run unit tests via installed venv
         run: .runtime-venv/bin/python -m unittest discover -s tests -v
 
-      - name: Probe real macOS Carbon TIS & CoreGraphics bindings
+      - name: Probe real macOS Carbon TIS, Accessibility & CoreGraphics bindings
         run: |
           .runtime-venv/bin/python - <<'PY'
           import sys
@@ -32,11 +35,24 @@ jobs:
               MacLayoutManager,
               MacInputMonitor,
               MacVirtualKeyboard,
+              is_accessibility_trusted,
               _carbon,
               _cf,
               _cfstring_to_py,
               kTISPropertyInputSourceID,
+              parse_mac_input_source_id,
           )
+          # List all built-in macOS Hebrew/English source IDs for verification
+          arr = _carbon.TISCreateInputSourceList(None, True)
+          sample_ids = []
+          for i in range(_cf.CFArrayGetCount(arr)):
+              src = _cf.CFArrayGetValueAtIndex(arr, i)
+              sid = _cfstring_to_py(_carbon.TISGetInputSourceProperty(src, kTISPropertyInputSourceID))
+              if any(k in sid.lower() for k in ("hebrew", ".us", ".abc")):
+                  sample_ids.append((sid, parse_mac_input_source_id(sid)))
+          _cf.CFRelease(arr)
+          print("Sample built-in macOS source IDs:", sample_ids)
+
           lm = MacLayoutManager()
           cur = lm.get_current_layout()
           sources = lm.get_sources()
@@ -45,12 +61,18 @@ jobs:
           assert cur is not None, "Expected non-None current layout on macOS"
           assert len(sources) >= 1, "Expected at least 1 keyboard source on macOS"
 
+          trusted = is_accessibility_trusted(prompt=False)
+          print("AXIsProcessTrusted:", trusted)
+          assert trusted is False, "Expected headless CI to lack Accessibility permission"
+
           vk = MacVirtualKeyboard(key_delay_ms=0.0)
+          assert vk._source is not None, "Expected valid private CGEventSource"
           vk.close()
 
           mon = MacInputMonitor()
-          print("Keyboards:", mon.keyboards)
-          print("Permission errors (expected on headless CI):", mon.permission_errors)
+          assert mon.keyboards == [], "Monitor must refuse to start silently without Accessibility"
+          assert len(mon.permission_errors) == 1
+          print("Permission error shown to user:\n" + mon.permission_errors[0])
           print("CapsLock:", mon.is_capslock_on())
           events, ready = mon.poll(timeout=0.05)
           assert events == [] and ready == []

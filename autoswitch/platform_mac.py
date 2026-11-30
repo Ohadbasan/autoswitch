@@ -1,11 +1,13 @@
 """macOS backend for autoswitch using native CoreGraphics + Carbon TIS via ctypes
 (zero extra Python dependencies; requires macOS Accessibility permission).
 
-- Global input monitor: CGEventTapCreate (kCGHIDEventTap), skipping our own synthetic
-  events tagged with kCGEventSourceUserData = AUTOSWITCH_MAGIC.
+- Permission check: ApplicationServices AXIsProcessTrusted() / AXIsProcessTrustedWithOptions().
+- Global input monitor: CGEventTapCreate (kCGSessionEventTap, kCGEventTapOptionDefault)
+  so Accessibility alone covers both reading and posting keys (no separate Input Monitoring
+  toggle required), skipping our own synthetic events tagged with AUTOSWITCH_MAGIC.
 - Active layout & switching: Carbon TISCopyCurrentKeyboardInputSource / TISSelectInputSource
   (switches directly to the exact target layout, zero hotkey conflicts).
-- Key injection: CGEventCreateKeyboardEvent + CGEventPost.
+- Key injection: CGEventCreateKeyboardEvent (private event source) + CGEventPost.
 """
 
 from __future__ import annotations
@@ -143,10 +145,15 @@ if sys.platform == "darwin":
     _cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
     _cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
     _carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
+    _appserv = ctypes.CDLL(
+        "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+    )
 
     kCGHIDEventTap = 0
+    kCGSessionEventTap = 1
     kCGHeadInsertEventTap = 0
-    kCGEventTapOptionListenOnly = 1
+    kCGEventTapOptionDefault = 0
+    kCGEventSourceStatePrivate = -1
     kCGEventKeyDown = 10
     kCGEventKeyUp = 11
     kCGEventFlagsChanged = 12
@@ -170,6 +177,15 @@ if sys.platform == "darwin":
     _cf.CFEqual.restype = ctypes.c_bool
     _cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
     _cf.CFBooleanGetValue.restype = ctypes.c_bool
+    _cf.CFDictionaryCreate.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_long,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    _cf.CFDictionaryCreate.restype = ctypes.c_void_p
     _cf.CFArrayGetCount.argtypes = [ctypes.c_void_p]
     _cf.CFArrayGetCount.restype = ctypes.c_long
     _cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
@@ -186,6 +202,16 @@ if sys.platform == "darwin":
     _cf.CFMachPortCreateRunLoopSource.restype = ctypes.c_void_p
     kCFRunLoopCommonModes = ctypes.c_void_p.in_dll(_cf, "kCFRunLoopCommonModes")
     kCFRunLoopDefaultMode = ctypes.c_void_p.in_dll(_cf, "kCFRunLoopDefaultMode")
+    kCFBooleanTrue = ctypes.c_void_p.in_dll(_cf, "kCFBooleanTrue")
+
+    # ApplicationServices Accessibility permission helpers
+    _appserv.AXIsProcessTrusted.argtypes = []
+    _appserv.AXIsProcessTrusted.restype = ctypes.c_bool
+    _appserv.AXIsProcessTrustedWithOptions.argtypes = [ctypes.c_void_p]
+    _appserv.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+    kAXTrustedCheckOptionPrompt = ctypes.c_void_p.in_dll(
+        _appserv, "kAXTrustedCheckOptionPrompt"
+    )
 
     # Carbon TIS helpers
     _carbon.TISCopyCurrentKeyboardInputSource.restype = ctypes.c_void_p
@@ -217,11 +243,27 @@ if sys.platform == "darwin":
     _cg.CGEventGetFlags.argtypes = [ctypes.c_void_p]
     _cg.CGEventGetFlags.restype = ctypes.c_uint64
     _cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+    _cg.CGEventSourceCreate.argtypes = [ctypes.c_int32]
+    _cg.CGEventSourceCreate.restype = ctypes.c_void_p
     _cg.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
     _cg.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
     _cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
     _cg.CGEventSourceFlagsState.argtypes = [ctypes.c_int32]
     _cg.CGEventSourceFlagsState.restype = ctypes.c_uint64
+
+    def is_accessibility_trusted(prompt: bool = False) -> bool:
+        """Check macOS Accessibility permission (optionally opening the system prompt)."""
+        if not prompt:
+            return bool(_appserv.AXIsProcessTrusted())
+        key = ctypes.c_void_p(kAXTrustedCheckOptionPrompt.value)
+        val = ctypes.c_void_p(kCFBooleanTrue.value)
+        opts = _cf.CFDictionaryCreate(None, ctypes.byref(key), ctypes.byref(val), 1, None, None)
+        if not opts:
+            return bool(_appserv.AXIsProcessTrusted())
+        try:
+            return bool(_appserv.AXIsProcessTrustedWithOptions(opts))
+        finally:
+            _cf.CFRelease(opts)
 
     def _cfstring_to_py(cf_str: int) -> str:
         if not cf_str:
@@ -287,7 +329,7 @@ if sys.platform == "darwin":
             send_switch_fn: Callable[[str], None],
             pump_fn: Optional[Callable[[], None]] = None,
             timeout_ms: float = 300.0,
-            settle_ms: float = 15.0,
+            settle_ms: float = 40.0,
         ) -> bool:
             if self.get_current_layout() == target_layout:
                 return True
@@ -310,19 +352,21 @@ if sys.platform == "darwin":
                 _cf.CFRelease(arr)
             if not selected:
                 return False
+            # Give macOS foreground apps a little extra settle time after TISSelectInputSource
+            effective_settle_ms = max(settle_ms, 40.0)
             deadline = time.monotonic() + (timeout_ms / 1000.0)
             while time.monotonic() < deadline:
                 if pump_fn:
                     pump_fn()
-                time.sleep(0.004)
+                time.sleep(0.005)
                 if self.get_current_layout() == target_layout:
-                    if settle_ms > 0:
-                        time.sleep(settle_ms / 1000.0)
+                    if effective_settle_ms > 0:
+                        time.sleep(effective_settle_ms / 1000.0)
                     return True
             return self.get_current_layout() == target_layout
 
     class MacInputMonitor:
-        """macOS CGEventTap global keyboard & mouse listener."""
+        """macOS CGEventTap global keyboard & mouse listener (Accessibility only)."""
 
         def __init__(self) -> None:
             self._queue: "queue.Queue[RawKeyEvent]" = queue.Queue()
@@ -333,6 +377,20 @@ if sys.platform == "darwin":
             self._tap_failed = False
             self.permission_errors: List[str] = []
             self._ready = threading.Event()
+
+            # Check Accessibility upfront so we never silently run with dropped events
+            should_prompt = not bool(os.environ.get("CI"))
+            if not is_accessibility_trusted(prompt=should_prompt):
+                self._tap_failed = True
+                self.permission_errors = [
+                    "macOS Accessibility permission is required.\n"
+                    "  1. Open System Settings -> Privacy & Security -> Accessibility\n"
+                    "  2. Enable your terminal app (Terminal / iTerm / etc.)\n"
+                    "  3. If macOS asks to 'Quit & Reopen', click it, then run 'autoswitch run' again."
+                ]
+                self._ready.set()
+                return
+
             self._thread = threading.Thread(target=self._run_tap, daemon=True)
             self._thread.start()
             self._ready.wait(timeout=2.0)
@@ -407,9 +465,9 @@ if sys.platform == "darwin":
 
             cb = CGEventTapCallBack(_cb)
             tap = _cg.CGEventTapCreate(
-                kCGHIDEventTap,
+                kCGSessionEventTap,
                 kCGHeadInsertEventTap,
-                kCGEventTapOptionListenOnly,
+                kCGEventTapOptionDefault,
                 mask,
                 cb,
                 None,
@@ -501,19 +559,20 @@ if sys.platform == "darwin":
                     setattr(self, fd_attr, -1)
 
     class MacVirtualKeyboard:
-        """macOS CGEventPost keyboard injector."""
+        """macOS CGEventPost keyboard injector using an isolated private event source."""
 
         def __init__(self, key_delay_ms: float = 3.0) -> None:
             self.key_delay = max(0.0, key_delay_ms / 1000.0)
+            self._source = _cg.CGEventSourceCreate(kCGEventSourceStatePrivate)
 
         def _post(self, mac_code: int, key_down: bool, shift: bool = False) -> None:
-            ev = _cg.CGEventCreateKeyboardEvent(None, mac_code, key_down)
+            ev = _cg.CGEventCreateKeyboardEvent(self._source or None, mac_code, key_down)
             if not ev:
                 return
             try:
                 _cg.CGEventSetIntegerValueField(ev, kCGEventSourceUserData, AUTOSWITCH_MAGIC)
                 _cg.CGEventSetFlags(ev, kCGEventFlagMaskShift if shift else 0)
-                _cg.CGEventPost(kCGHIDEventTap, ev)
+                _cg.CGEventPost(kCGSessionEventTap, ev)
             finally:
                 _cf.CFRelease(ev)
 
@@ -542,4 +601,6 @@ if sys.platform == "darwin":
                 self.tap(ks.code, shift=ks.shift)
 
         def close(self) -> None:
-            pass
+            if getattr(self, "_source", None):
+                _cf.CFRelease(self._source)
+                self._source = None

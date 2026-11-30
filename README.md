@@ -39,7 +39,7 @@ cd autoswitch
 ./install.sh
 autoswitch run
 ```
-Grant Accessibility permission to your terminal in **System Settings → Privacy & Security → Accessibility**.
+Grant Accessibility permission to your terminal in **System Settings → Privacy & Security → Accessibility**. If macOS asks to **Quit & Reopen** Terminal, reopen it and run `autoswitch run` again (keep that Terminal window open or minimized while using it). Make sure your Hebrew input source is standard **Hebrew** or **Hebrew - PC** (not Hebrew - QWERTY).
 
 ### Windows
 ```powershell

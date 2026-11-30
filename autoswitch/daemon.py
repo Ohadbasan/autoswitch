@@ -831,15 +831,27 @@ class AutoSwitchDaemon:
         signal.signal(signal.SIGINT, _stop)
         signal.signal(signal.SIGTERM, _stop)
 
+        sources = self.layout_mgr.get_sources()
         log.info(
             "autoswitch started | mode=%s | layout=%s | sources=%s | switch=%s | model=%s | keyboards=%s",
             "passthrough" if self._passthrough else "passive",
             self.layout_mgr.get_current_layout(),
-            self.layout_mgr.get_sources(),
+            sources,
             self.layout_mgr.preferred_switch_method(),
             self.detector.model_info,
             [d.name for d in self.monitor.keyboards],
         )
+        matching_sources = [s for s in sources if s in self.config.layouts]
+        if len(matching_sources) < 2:
+            log.warning(
+                "Only %d supported layout(s) detected (%s). Add both English and Hebrew (standard 'Hebrew' or 'Hebrew - PC', not 'Hebrew - QWERTY') in your OS Keyboard settings.",
+                len(matching_sources),
+                matching_sources,
+            )
+        if os.uname().sysname == "Darwin" if hasattr(os, "uname") else False:
+            log.info(
+                "Keep this Terminal window open (or minimized) while using autoswitch. Press Ctrl+C to stop."
+            )
 
         try:
             while self.running:
