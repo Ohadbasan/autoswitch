@@ -23,7 +23,9 @@ from .config import (
 from .detector import LanguageDetector
 from .input_io import RawKeyEvent
 from .keycodes import (
+    KEY_APOSTROPHE,
     KEY_BACKSPACE,
+    KEY_COMMA,
     KEY_LEFTCTRL,
     KEY_LEFTSHIFT,
     KEY_MINUS,
@@ -33,6 +35,7 @@ from .keycodes import (
     KEY_RIGHTSHIFT,
     KEY_SCROLLLOCK,
     KEY_SPACE,
+    META_KEYS,
     MOUSE_BUTTONS,
     NON_SHIFT_MODIFIERS,
     PRINTABLE_KEYS,
@@ -142,6 +145,8 @@ class AutoSwitchDaemon:
         self._last_completed: Optional[CompletedWord] = None
         self._word_chain: Deque[CompletedWord] = deque(maxlen=3)
         self._last_auto: Optional[AutoSwitchRecord] = None
+        self._last_il_time: float = 0.0
+        self._open_single_quote: bool = False
         self._recent_switches: Deque[dict] = deque(maxlen=15)
         self._switch_count = 0
         self._started_at = time.time()
@@ -211,6 +216,7 @@ class AutoSwitchDaemon:
             self._last_completed = None
             self._word_chain.clear()
             self._last_auto = None
+            self._open_single_quote = False
 
     def _update_key_state(self, ev: RawKeyEvent) -> None:
         code, val = ev.code, ev.value
@@ -474,6 +480,8 @@ class AutoSwitchDaemon:
         self._word_buf = list(candidate_keys)
         self._word_mid_switched = True
         if ok:
+            if decision.from_layout == "il" or decision.to_layout == "il":
+                self._last_il_time = now
             self._switch_count += 1
             self._recent_switches.appendleft(
                 {
@@ -710,6 +718,56 @@ class AutoSwitchDaemon:
 
         return switched, trailing_keys
 
+    def _is_hebrew_comma_apostrophe(
+        self,
+        keys: List[KeyStroke],
+        current_layout: str,
+        now: float,
+    ) -> bool:
+        """Detect a trailing unshifted apostrophe (`KEY_APOSTROPHE`, which is `,` in Hebrew)
+        typed at the end of an English word right after Hebrew context — e.g.:
+        `אני עובד על worker'` -> `אני עובד על worker,`.
+        Protects single-quoted strings (`'hello world'`), possessives (`users'`), and gerunds (`goin'`)."""
+        if current_layout != "us" or len(keys) < 3:
+            return False
+        if keys[-1] != KeyStroke(KEY_APOSTROPHE, False):
+            return False
+        if self._last_il_time <= 0.0 or (now - self._last_il_time) > 20.0:
+            return False
+        if self._open_single_quote:
+            return False
+        rendered = render_keystrokes(keys, "us")
+        if not rendered or not rendered.endswith("'") or rendered.count("'") != 1:
+            return False
+        stem = rendered[:-1].lower()
+        if len(stem) < 2 or not all("a" <= c <= "z" for c in stem):
+            return False
+        if stem.endswith("s") or stem.endswith("in"):
+            return False
+        return True
+
+    def _fix_trailing_apostrophe_before_switch_shortcut(self) -> None:
+        """If the user just typed `worker'` after Hebrew and manually presses Super+Space
+        to switch back to Hebrew, turn the trailing `'` into `,` before forwarding Super+Space."""
+        if not self._passthrough or not self.enabled or self.vkbd is None or not self._word_buf:
+            return
+        now = time.monotonic()
+        current_layout = self.layout_mgr.get_current_layout()
+        if not current_layout or not self._is_hebrew_comma_apostrophe(self._word_buf, current_layout, now):
+            return
+        released = self.vkbd.release_all_held() if hasattr(self.vkbd, "release_all_held") else []
+        held_mods_to_restore = [c for c in released if c in NON_SHIFT_MODIFIERS or c in SHIFT_KEYS]
+        settle_s = max(0.0, min(self.config.pre_delete_settle_ms, 8.0) / 1000.0)
+        if settle_s > 0:
+            time.sleep(settle_s)
+        self.vkbd.send_backspaces(1)
+        self.vkbd.replay_keystrokes([KeyStroke(KEY_COMMA, False)])
+        for mc in held_mods_to_restore:
+            self.vkbd.press(mc)
+        if held_mods_to_restore:
+            time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
+        log.info("Hebrew comma fix [us]: trailing \"'\" -> ',' before layout switch")
+
     def _on_word_boundary(
         self,
         trigger: KeyStroke,
@@ -779,6 +837,63 @@ class AutoSwitchDaemon:
             keys, current_layout, available, context_words=context_words
         )
         if decision is None:
+            # Hebrew comma typed as `'` right after an English word in a Hebrew sentence
+            # (e.g. `אני עובד על worker' ` -> `אני עובד על worker, `)
+            if self._is_hebrew_comma_apostrophe(keys, current_layout, now):
+                fixed_keys = keys[:-1] + [KeyStroke(KEY_COMMA, False)]
+                fixed_text = rendered[:-1] + ","
+                log.info("Hebrew comma fix [us]: %r -> %r", rendered, fixed_text)
+                if self._passthrough:
+                    ok_c = self._perform_typo_replace_passthrough(1, [KeyStroke(KEY_COMMA, False)], trigger)
+                    trailing_c: List[KeyStroke] = []
+                else:
+                    ok_c, trailing_c = self._perform_typo_replace_passive(
+                        1, [KeyStroke(KEY_COMMA, False)], trigger, pending_batch=pending_batch
+                    )
+                if trailing_c:
+                    for ks in trailing_c:
+                        if ks.code in PRINTABLE_KEYS and not is_universal_trigger(ks.code, ks.shift):
+                            self._word_buf.append(ks)
+                        else:
+                            self._word_buf.clear()
+                if ok_c:
+                    self._switch_count += 1
+                    fixed_completed = CompletedWord(
+                        keys=fixed_keys,
+                        trigger=trigger,
+                        layout=current_layout,
+                        text=fixed_text,
+                        timestamp=now,
+                        back_correctable=False,
+                    )
+                    self._last_completed = fixed_completed
+                    if trigger.code == KEY_SPACE:
+                        self._word_chain.append(fixed_completed)
+                    else:
+                        self._word_chain.clear()
+                    self._recent_switches.appendleft(
+                        {
+                            "time": time.strftime("%H:%M:%S"),
+                            "from": current_layout,
+                            "to": current_layout,
+                            "from_text": rendered,
+                            "to_text": fixed_text,
+                            "reason": "hebrew-comma",
+                        }
+                    )
+                return
+
+            # Track unmatched opening single-quote in English so `'hello world'` is never altered
+            if current_layout == "us" and "'" in rendered:
+                if rendered.startswith("'") and not rendered.endswith("'"):
+                    self._open_single_quote = True
+                elif rendered.endswith("'"):
+                    self._open_single_quote = False
+            if current_layout == "il":
+                self._last_il_time = now
+            if is_enter:
+                self._open_single_quote = False
+
             # Opt-out minimal single-char typo correction (repetition, adjacent swap, or omission)
             if self.config.minor_typo_correction:
                 typo = self.detector.suggest_minor_typo(keys, current_layout)
@@ -900,6 +1015,8 @@ class AutoSwitchDaemon:
                     self._word_buf.clear()
 
         if ok:
+            if decision.from_layout == "il" or decision.to_layout == "il":
+                self._last_il_time = now
             self._switch_count += 1
             rec = AutoSwitchRecord(
                 keys=replace_keys,
@@ -1094,7 +1211,10 @@ class AutoSwitchDaemon:
         # Shortcut (Ctrl/Alt/Super held): optionally switch to 'us' first (pass-through), then forward
         if self._held_mods:
             if val == 1:
-                self._maybe_switch_for_shortcut(code)
+                if code == KEY_SPACE and (self._held_mods & META_KEYS):
+                    self._fix_trailing_apostrophe_before_switch_shortcut()
+                else:
+                    self._maybe_switch_for_shortcut(code)
             self._forward(code, val)
             self._clear_buffer(clear_history=True)
             return
@@ -1170,6 +1290,7 @@ class AutoSwitchDaemon:
                     prefix_text = render_keystrokes(self._word_buf, "il")
                     if prefix_text and all(ch in _HEBREW_PROCLITIC_CHARS for ch in prefix_text):
                         self._forward(code, val)
+                        self._last_il_time = time.monotonic()
                         self._word_buf.clear()
                         self._word_mid_switched = False
                         self._word_chain.clear()

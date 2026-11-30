@@ -22,6 +22,7 @@ from autoswitch.keycodes import (
     KEY_0,
     KEY_1,
     KEY_4,
+    KEY_APOSTROPHE,
     KEY_BACKSPACE,
     KEY_C,
     KEY_ENTER,
@@ -935,6 +936,48 @@ class TestDaemonPassthrough(unittest.TestCase):
                 desktop.physical_event(KEY_RIGHTSHIFT, 0),
             ])
         self.assertTrue(daemon.enabled)
+
+    def test_hebrew_comma_after_english_word_in_hebrew_sentence(self) -> None:
+        """Hebrew -> English word -> Hebrew comma key (KEY_APOSTROPHE = ',' in IL, ''' in US)
+        -> Space / Hebrew must fix trailing apostrophe to ',' in both auto-switch and manual Super+Space flows."""
+        # Flow A: no manual switch ('אני עובד על worker' + KEY_APOSTROPHE + Space + 'יכול ')
+        desktop, daemon = self._make_daemon("il")
+        evs: List[RawKeyEvent] = []
+        for w in ["אני", "עובד", "על"]:
+            evs.extend(_tap_keystrokes(desktop, string_to_keystrokes(w, "il"), trailing_space=True))
+        evs.extend(_tap_keystrokes(desktop, string_to_keystrokes("worker", "us"), trailing_space=False))
+        evs.extend([desktop.physical_event(KEY_APOSTROPHE, 1), desktop.physical_event(KEY_APOSTROPHE, 0)])
+        evs.extend([desktop.physical_event(KEY_SPACE, 1), desktop.physical_event(KEY_SPACE, 0)])
+        evs.extend(_tap_keystrokes(desktop, string_to_keystrokes("יכול", "il"), trailing_space=True))
+        daemon.process_events(evs)
+        self.assertEqual(desktop.text, "אני עובד על worker, יכול ")
+        self.assertEqual(desktop.layout, "il")
+
+        # Flow B: Hebrew -> English word -> KEY_APOSTROPHE -> manual Super+Space -> Space -> Hebrew
+        desktop2, daemon2 = self._make_daemon("il")
+        evs2: List[RawKeyEvent] = []
+        for w in ["אני", "עובד", "על"]:
+            evs2.extend(_tap_keystrokes(desktop2, string_to_keystrokes(w, "il"), trailing_space=True))
+        evs2.extend(_tap_keystrokes(desktop2, string_to_keystrokes("worker", "us"), trailing_space=False))
+        evs2.extend([desktop2.physical_event(KEY_APOSTROPHE, 1), desktop2.physical_event(KEY_APOSTROPHE, 0)])
+        # User manually hits Super+Space to switch back to Hebrew
+        evs2.extend([
+            desktop2.physical_event(KEY_LEFTMETA, 1),
+            desktop2.physical_event(KEY_SPACE, 1),
+            desktop2.physical_event(KEY_SPACE, 0),
+            desktop2.physical_event(KEY_LEFTMETA, 0),
+        ])
+        daemon2.process_events(evs2)
+        self.assertEqual(desktop2.text, "אני עובד על worker,")
+
+        # Flow C: safety — single-quoted strings ('hello world'), possessives (users'), gerunds (goin') stay untouched!
+        desktop3, daemon3 = self._make_daemon("il")
+        evs3 = _tap_keystrokes(desktop3, string_to_keystrokes("שלום", "il"), trailing_space=True)
+        evs3 += _tap_keystrokes(desktop3, string_to_keystrokes("'hello", "us"), trailing_space=True)
+        evs3 += _tap_keystrokes(desktop3, string_to_keystrokes("world'", "us"), trailing_space=True)
+        evs3 += _tap_keystrokes(desktop3, string_to_keystrokes("users'", "us"), trailing_space=True)
+        daemon3.process_events(evs3)
+        self.assertEqual(desktop3.text, "שלום 'hello world' users' ")
 
 
 if __name__ == "__main__":
