@@ -183,6 +183,86 @@ class TestDetector(unittest.TestCase):
                 f"Must NOT back-correct bilingual word {word!r} ({frm}->{to})",
             )
 
+    def test_mentions_and_hashtags(self) -> None:
+        # Mistyped @mentions and #hashtags must switch cleanly (even mid-sentence!)
+        for intended, tgt, src in [
+            ("@grok", "us", "il"),
+            ("@claude", "us", "il"),
+            ("@uriva", "us", "il"),
+            ("@openai", "us", "il"),
+            ("@grok,", "us", "il"),
+            ("#python", "us", "il"),
+            ("#חדשות", "il", "us"),
+            ("@שלום", "il", "us"),
+        ]:
+            keys = string_to_keystrokes(intended, tgt)
+            for ctx in (0, 2):
+                dec = self.det.detect(keys, src, ["us", "il"], context_words=ctx)
+                self.assertIsNotNone(dec, f"Expected switch for {intended!r} ({src}->{tgt}, ctx={ctx})")
+                self.assertEqual(dec.to_layout, tgt)
+                self.assertEqual(dec.to_text, intended)
+
+        # Valid code decorators, directives, emails, and short handles MUST NOT false-switch
+        for keep, layout in [
+            ("@dataclass", "us"),
+            ("@property", "us"),
+            ("@override", "us"),
+            ("@grok", "us"),
+            ("@uriva", "us"),
+            ("@ak", "us"),
+            ("@user_123", "us"),
+            ("user@gmail.com", "us"),
+            ("#include", "us"),
+            ("#define", "us"),
+            ("#ifdef", "us"),
+            ("#חדשות", "il"),
+        ]:
+            dec = self._detect_raw(keep, layout)
+            self.assertIsNone(dec, f"False positive on {keep!r} [{layout}]: got {dec}")
+
+    def test_mid_word_prefix_detection_and_safety(self) -> None:
+        # Must trigger mid-word (before Space) on clearly impossible prefixes
+        for intended, tgt, src in [
+            ("כמובן", "il", "us"),
+            ("שלום", "il", "us"),
+            ("לגמרי", "il", "us"),
+            ("מסוכן", "il", "us"),
+            ("יודע", "il", "us"),
+            ("חושב", "il", "us"),
+            ("hello", "us", "il"),
+            ("thanks", "us", "il"),
+            ("something", "us", "il"),
+            ("working", "us", "il"),
+            ("@grok", "us", "il"),
+        ]:
+            keys = string_to_keystrokes(intended, tgt)
+            fired = any(
+                (d := self.det.detect_prefix(keys[:k], src, ["us", "il"])) is not None
+                and d.to_layout == tgt
+                for k in range(4, len(keys) + 1)
+            )
+            self.assertTrue(fired, f"Expected mid-word prefix switch for {intended!r} ({src}->{tgt})")
+
+        # Must NEVER falsely trigger mid-word on real English/Hebrew words, tech terms, or paths
+        for safe, layout in [
+            ("autoswitch", "us"),
+            ("pyproject", "us"),
+            ("kubectl", "us"),
+            ("cloudflare", "us"),
+            ("shakshuka", "us"),
+            ("daemon.py", "us"),
+            ("/usr/bin", "us"),
+            ("@dataclass", "us"),
+            ("HTTP", "us"),
+            ("getElementById", "us"),
+            ("כמובן", "il"),
+            ("לגמרי", "il"),
+        ]:
+            keys = string_to_keystrokes(safe, layout)
+            for k in range(4, len(keys) + 1):
+                d = self.det.detect_prefix(keys[:k], layout, ["us", "il"])
+                self.assertIsNone(d, f"Mid-word false positive on {safe!r} at char {k}: {d}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

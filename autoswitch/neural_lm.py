@@ -42,18 +42,13 @@ class NeuralCharLM:
         self.head_b = data["head_bias"].astype(np.float32)        # (V,)
         self.hidden_dim = self.w_hh_t.shape[0]
         self._score_cached = lru_cache(maxsize=8192)(self._score_uncached)
+        self._prefix_cached = lru_cache(maxsize=8192)(self._prefix_uncached)
 
-    def _score_uncached(self, text: str) -> float:
-        """Return average log-probability per character (including EOS) under this language model.
-        Higher (closer to 0) means more natural in this language; e.g. -1.8 vs -7.5."""
-        if not text:
-            return -20.0
-        ids = [BOS_IDX] + [self.char_to_idx.get(ch, UNK_IDX) for ch in text] + [EOS_IDX]
+    def _run_sequence(self, ids: List[int]) -> float:
         H = self.hidden_dim
         h = np.zeros(H, dtype=np.float32)
         total_logp = 0.0
 
-        # Precompute input projections for all steps at once
         in_ids = ids[:-1]
         targets = ids[1:]
         xs = self.emb[in_ids]                      # (T, D)
@@ -73,5 +68,23 @@ class NeuralCharLM:
 
         return total_logp / len(targets)
 
+    def _score_uncached(self, text: str) -> float:
+        """Return average log-probability per character (including EOS) under this language model.
+        Higher (closer to 0) means more natural in this language; e.g. -1.8 vs -7.5."""
+        if not text:
+            return -20.0
+        ids = [BOS_IDX] + [self.char_to_idx.get(ch, UNK_IDX) for ch in text] + [EOS_IDX]
+        return self._run_sequence(ids)
+
+    def _prefix_uncached(self, text: str) -> float:
+        """Return average autoregressive prefix log-probability (no EOS): P(word starts with text)."""
+        if not text:
+            return -20.0
+        ids = [BOS_IDX] + [self.char_to_idx.get(ch, UNK_IDX) for ch in text]
+        return self._run_sequence(ids)
+
     def mean_log_prob(self, text: str) -> float:
         return self._score_cached(text)
+
+    def prefix_mean_log_prob(self, text: str) -> float:
+        return self._prefix_cached(text)

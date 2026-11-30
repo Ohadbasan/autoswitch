@@ -34,6 +34,8 @@ class Config:
     layouts: list[str] = field(default_factory=lambda: ["us", "il"])
     # Minimum word length to auto-switch (2 is smart-gated; set to 3 to be even more conservative)
     min_word_length: int = 2
+    # Live mid-word auto-switching in pass-through mode (switches as soon as prefix is unambiguous)
+    mid_word_switch: bool = True
     # Automatically switch to Latin ('us') before forwarding Ctrl/Alt letter shortcuts when in Hebrew
     switch_on_shortcut: bool = True
     # Double-tap Right Shift within this window (ms) to toggle autoswitch on/off
@@ -70,6 +72,7 @@ class Config:
             "enabled": self.enabled,
             "layouts": self.layouts,
             "min_word_length": self.min_word_length,
+            "mid_word_switch": self.mid_word_switch,
             "switch_on_shortcut": self.switch_on_shortcut,
             "manual_hotkey_enabled": self.manual_hotkey_enabled,
             "manual_hotkey_window_ms": self.manual_hotkey_window_ms,

@@ -803,6 +803,53 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop.layout, "il")
         self.assertEqual(desktop.switch_calls, 0)
 
+    def test_mid_word_switches_kamuvan_and_thanks_without_space(self) -> None:
+        """Typing 'כמובן' ('fnuci') or 'thanks' ('אישמלד') must switch LIVE mid-word
+        so the corrected word is already on screen BEFORE pressing Space or Enter."""
+        desktop, daemon = self._make_daemon("us")
+        evs = _tap_keystrokes(desktop, string_to_keystrokes("כמובן", "il"), trailing_space=False)
+        daemon.process_events(evs)
+        self.assertEqual(desktop.text, "כמובן")
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop.switch_calls, 1)
+
+        # Pressing Space afterwards keeps it cleanly without double-switching
+        daemon.process_events([
+            desktop.physical_event(KEY_SPACE, 1),
+            desktop.physical_event(KEY_SPACE, 0),
+        ])
+        self.assertEqual(desktop.text, "כמובן ")
+        self.assertEqual(desktop.switch_calls, 1)
+
+        # Now type 'thanks' while in Hebrew ('אישמלד') without Space!
+        desktop2, daemon2 = self._make_daemon("il")
+        evs2 = _tap_keystrokes(desktop2, string_to_keystrokes("thanks", "us"), trailing_space=False)
+        daemon2.process_events(evs2)
+        self.assertEqual(desktop2.text, "thanks")
+        self.assertEqual(desktop2.layout, "us")
+        self.assertEqual(desktop2.switch_calls, 1)
+
+    def test_mid_word_switches_at_grok_even_after_hebrew(self) -> None:
+        """Typing '@ערםל' (even mid-sentence after Hebrew) must switch live to '@grok'."""
+        desktop, daemon = self._make_daemon("il")
+        evs = _tap_keystrokes(desktop, string_to_keystrokes("היי", "il"), trailing_space=True)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("@grok", "us"), trailing_space=False)
+        daemon.process_events(evs)
+        self.assertEqual(desktop.text, "היי @grok")
+        self.assertEqual(desktop.layout, "us")
+        self.assertEqual(desktop.switch_calls, 1)
+
+    def test_mid_word_back_corrects_fi_kdnrh_before_space(self) -> None:
+        """Typing 'fi kdnrh' without Space/Enter must back-correct 'fi' -> 'כן' live
+        when 'kdnr' triggers mid-word, finishing as 'כן לגמרי'."""
+        desktop, daemon = self._make_daemon("us")
+        evs = _tap_keystrokes(desktop, string_to_keystrokes("כן", "il"), trailing_space=True)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("לגמרי", "il"), trailing_space=False)
+        daemon.process_events(evs)
+        self.assertEqual(desktop.text, "כן לגמרי")
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop.switch_calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -97,6 +97,7 @@ class AutoSwitchDaemon:
         self._held_mods: Set[int] = set()
         self._held_keys: Set[int] = set()
         self._word_buf: List[KeyStroke] = []
+        self._word_mid_switched = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
         self._last_bs_time = 0.0
@@ -166,6 +167,7 @@ class AutoSwitchDaemon:
 
     def _clear_buffer(self, clear_history: bool = True) -> None:
         self._word_buf.clear()
+        self._word_mid_switched = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
         if clear_history:
@@ -235,6 +237,165 @@ class AutoSwitchDaemon:
             time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
         self.vkbd.press(trigger.code)
         return switched
+
+    def _perform_mid_word_replace_passthrough(
+        self,
+        delete_count: int,
+        replay_keys: List[KeyStroke],
+        target_layout: str,
+    ) -> bool:
+        """Pass-through mid-word replacement: the latest key in `replay_keys` has NOT been
+        forwarded yet, so exactly `delete_count` characters are on screen. Delete them,
+        switch layout, and replay all keys including the new key in one strictly ordered burst."""
+        if self.vkbd is None:
+            return False
+
+        if hasattr(self.vkbd, "release_all_held"):
+            self.vkbd.release_all_held()
+
+        settle_s = max(0.0, min(self.config.pre_delete_settle_ms, 10.0) / 1000.0)
+        if settle_s > 0:
+            time.sleep(settle_s)
+
+        self.vkbd.send_backspaces(delete_count)
+        switched = self.layout_mgr.switch_to(
+            target_layout,
+            self.vkbd.send_switch_layout,
+            timeout_ms=self.config.switch_timeout_ms,
+            settle_ms=self.config.switch_settle_ms,
+        )
+        if not switched:
+            log.warning(
+                "Mid-word layout switch to %s not confirmed within %.0fms; restoring text",
+                target_layout,
+                self.config.switch_timeout_ms,
+            )
+
+        self.vkbd.replay_keystrokes(replay_keys)
+        return switched
+
+    def _count_context_words(
+        self,
+        prior_chain: List[CompletedWord],
+        current_layout: str,
+        available: List[str],
+        now: float,
+    ) -> int:
+        other_layouts = [l for l in available if l != current_layout]
+        context_words = 0
+        ref_ctx_time = now
+        for pw in reversed(prior_chain):
+            if pw.layout == current_layout and (ref_ctx_time - pw.timestamp) <= 10.0:
+                ambiguous = any(
+                    self.detector.should_back_correct(pw.keys, current_layout, ol)
+                    for ol in other_layouts
+                )
+                if not ambiguous:
+                    context_words += 1
+                ref_ctx_time = pw.timestamp
+            else:
+                break
+        return context_words
+
+    def _collect_back_correct_prefixes(
+        self,
+        prior_chain: List[CompletedWord],
+        from_layout: str,
+        to_layout: str,
+        now: float,
+    ) -> List[CompletedWord]:
+        prefix_words: List[CompletedWord] = []
+        ref_time = now
+        for prev_word in reversed(prior_chain):
+            if (
+                prev_word.back_correctable
+                and prev_word.layout == from_layout
+                and prev_word.trigger is not None
+                and prev_word.trigger.code == KEY_SPACE
+                and (ref_time - prev_word.timestamp) <= 6.0
+                and self.detector.should_back_correct(prev_word.keys, from_layout, to_layout)
+            ):
+                prefix_words.append(prev_word)
+                ref_time = prev_word.timestamp
+            else:
+                break
+        prefix_words.reverse()
+        return prefix_words
+
+    def _try_mid_word_switch(self, new_ks: KeyStroke) -> bool:
+        """Check if appending `new_ks` makes the current word prefix unambiguously wrong-layout.
+        If so, replace the already-typed prefix (+ any ambiguous preceding words) live BEFORE
+        forwarding `new_ks` and return True."""
+        if self.monitor.is_capslock_on():
+            return False
+
+        current_layout = self.layout_mgr.get_current_layout()
+        if not current_layout:
+            return False
+
+        gnome_sources = self.layout_mgr.get_sources()
+        available = [l for l in gnome_sources if l in self.config.layouts]
+        candidate_keys = self._word_buf + [new_ks]
+        now = time.monotonic()
+        prior_chain = list(self._word_chain)
+        context_words = self._count_context_words(prior_chain, current_layout, available, now)
+
+        decision = self.detector.detect_prefix(
+            candidate_keys, current_layout, available, context_words=context_words
+        )
+        if decision is None:
+            return False
+
+        prefix_words = self._collect_back_correct_prefixes(
+            prior_chain, decision.from_layout, decision.to_layout, now
+        )
+        replay_keys: List[KeyStroke] = []
+        delete_count = len(self._word_buf)
+        from_parts: List[str] = []
+        to_parts: List[str] = []
+        for pw in prefix_words:
+            replay_keys.extend(pw.keys)
+            delete_count += len(pw.keys)
+            if pw.trigger is not None:
+                replay_keys.append(pw.trigger)
+                delete_count += 1
+            from_parts.append(pw.text)
+            to_parts.append(render_keystrokes(pw.keys, decision.to_layout))
+
+        replay_keys.extend(candidate_keys)
+        from_parts.append(decision.from_text)
+        to_parts.append(decision.to_text)
+        from_text = " ".join(from_parts)
+        to_text = " ".join(to_parts)
+
+        self._word_chain.clear()
+        log.info(
+            "Mid-word switch [%s -> %s] (%s): %r -> %r",
+            decision.from_layout,
+            decision.to_layout,
+            decision.reason,
+            from_text,
+            to_text,
+        )
+
+        ok = self._perform_mid_word_replace_passthrough(
+            delete_count, replay_keys, decision.to_layout
+        )
+        self._word_buf = list(candidate_keys)
+        self._word_mid_switched = True
+        if ok:
+            self._switch_count += 1
+            self._recent_switches.appendleft(
+                {
+                    "time": time.strftime("%H:%M:%S"),
+                    "from": decision.from_layout,
+                    "to": decision.to_layout,
+                    "from_text": from_text,
+                    "to_text": to_text,
+                    "reason": decision.reason,
+                }
+            )
+        return True
 
     def _maybe_switch_for_shortcut(self, code: int) -> None:
         """In pass-through mode, if the user presses a Ctrl/Alt letter shortcut (like Ctrl+x
@@ -468,6 +629,7 @@ class AutoSwitchDaemon:
         poisoned = self._buf_poisoned
         prior_chain = list(self._word_chain)
         self._word_buf.clear()
+        self._word_mid_switched = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
         is_enter = is_enter_key(trigger.code)
@@ -772,6 +934,8 @@ class AutoSwitchDaemon:
             self._last_completed = None
             if self._word_buf:
                 self._word_buf.pop()
+                if not self._word_buf:
+                    self._word_mid_switched = False
             elif self._word_chain:
                 prev = self._word_chain.pop()
                 last_space = -1
@@ -779,6 +943,7 @@ class AutoSwitchDaemon:
                     if ks.code == KEY_SPACE:
                         last_space = idx
                 self._word_buf = list(prev.keys[last_space + 1 :])
+                self._word_mid_switched = False
                 self._buf_poisoned = False
                 self._poison_bs_count = 0
             else:
@@ -787,9 +952,8 @@ class AutoSwitchDaemon:
                 self._last_bs_time = time.monotonic()
             return
 
-        # Printable character: forward and record in buffer
+        # Printable character: forward and record in buffer (with live mid-word switch in pass-through)
         if code in PRINTABLE_KEYS:
-            self._forward(code, val)
             self._last_auto = None
             if self._buf_poisoned and not self._word_buf:
                 if (
@@ -798,10 +962,24 @@ class AutoSwitchDaemon:
                 ):
                     self._buf_poisoned = False
                     self._poison_bs_count = 0
-            if not self._buf_poisoned:
-                if len(self._word_buf) < 48:
-                    self._word_buf.append(KeyStroke(code, shift))
-                else:
+            ks = KeyStroke(code, shift)
+            if not self._buf_poisoned and len(self._word_buf) < 48:
+                if (
+                    val == 1
+                    and self._passthrough
+                    and self.enabled
+                    and self.config.mid_word_switch
+                    and not self._word_mid_switched
+                    and len(self._word_buf) >= 3
+                    and not shift
+                    and self._try_mid_word_switch(ks)
+                ):
+                    return
+                self._forward(code, val)
+                self._word_buf.append(ks)
+            else:
+                self._forward(code, val)
+                if not self._buf_poisoned:
                     self._buf_poisoned = True
             return
 

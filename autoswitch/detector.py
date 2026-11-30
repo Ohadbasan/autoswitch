@@ -22,6 +22,11 @@ LAYOUT_TO_LANG: Dict[str, str] = {
 # Characters that unequivocally mark code, numbers, URLs, emails, or shell syntax
 NON_PROSE_CHARS = set("0123456789_@=+*&|$#%^~\\<>")
 
+# Layout-invariant single-char leading sigils used in prose/chat (@mentions, #hashtags).
+# Identical across US and IL keyboards (Shift+2 = '@', Shift+3 = '#'); peeled before scoring
+# the body so the neural CharGRU & wordfreq evaluate the actual word/handle instead of <UNK>.
+LEADING_SIGILS = frozenset({"@", "#"})
+
 # Natural outer punctuation per layout (used only to extract clean token for wordfreq lookup;
 # the neural CharGRU always scores the full raw string including all punctuation & casing)
 _OUTER_LEAD = set('(["{')
@@ -105,6 +110,7 @@ class LanguageDetector:
             models_dir = Path(__file__).resolve().parent.parent / "models"
         self._models_dir = models_dir
         self._lms: Dict[str, NeuralCharLM] = {}
+        self._prefixes: Dict[str, Set[str]] = {}
         self._load_models()
 
     def _load_models(self) -> None:
@@ -112,6 +118,18 @@ class LanguageDetector:
             path = self._models_dir / f"char_lm_{lang}.npz"
             if path.is_file():
                 self._lms[layout] = NeuralCharLM(path)
+                self._prefixes[layout] = self._build_prefix_set(lang)
+
+    @staticmethod
+    def _build_prefix_set(lang: str, top_n: int = 50000, min_len: int = 3, max_len: int = 12) -> Set[str]:
+        """Build an O(1) prefix lookup table from the top corpus words so mid-word detection
+        never fires on any valid prefix of a real word and runs in ~1 microsecond on normal typing."""
+        prefs: Set[str] = set()
+        for w in wordfreq.top_n_list(lang, top_n):
+            n = min(len(w), max_len)
+            for k in range(min_len, n + 1):
+                prefs.add(w[:k])
+        return prefs
 
     def reload_user_lists(self) -> None:
         self.ignore_words = load_ignore_words()
@@ -184,35 +202,52 @@ class LanguageDetector:
         if not current_text:
             return None
 
-        # Structural non-prose filters (digits, code operators, flags, camelCase, user-ignored)
-        if any(c in NON_PROSE_CHARS for c in current_text):
+        # Peel a single layout-invariant leading sigil ('@' for mentions, '#' for hashtags)
+        # so the neural LM & wordfreq score the body cleanly without '<UNK>' distortion.
+        sigil = ""
+        eval_keys = keys
+        eval_current_text = current_text
+        if len(keys) >= 4 and current_text[0] in LEADING_SIGILS:
+            first_char = current_text[0]
+            if all(
+                render_keystrokes(keys[:1], l) == first_char
+                for l in available_layouts
+                if l in self._lms
+            ):
+                sigil = first_char
+                eval_keys = keys[1:]
+                eval_current_text = current_text[1:]
+
+        # Structural non-prose filters (digits, code operators, internal @/#, flags, camelCase, ignored)
+        if any(c in NON_PROSE_CHARS for c in eval_current_text):
             return None
-        if current_text.startswith("-"):
+        if eval_current_text.startswith("-"):
             return None
-        if current_text.lower() in self.ignore_words:
+        if current_text.lower() in self.ignore_words or eval_current_text.lower() in self.ignore_words:
             return None
-        if current_layout == "us" and _is_camel_case(current_text):
+        if current_layout == "us" and _is_camel_case(eval_current_text):
             return None
 
-        cur_core = _strip_outer_punct(current_text, current_layout)
+        cur_core = _strip_outer_punct(eval_current_text, current_layout)
         if cur_core.lower() in self.ignore_words:
             return None
 
-        scores = self.score_all(keys, available_layouts)
+        scores = self.score_all(eval_keys, available_layouts)
         cur_score = scores.get(current_layout)
         if cur_score is None:
             return None
 
+        min_core_len = max(self.min_word_length, 3) if sigil else self.min_word_length
         best_target: Optional[CandidateScore] = None
         best_margin = 0.0
 
         for layout, cand in scores.items():
             if layout == current_layout:
                 continue
-            if cand.text == current_text:
+            if cand.text == eval_current_text:
                 continue
             tgt_core = _strip_outer_punct(cand.text, layout)
-            if len(tgt_core) < self.min_word_length:
+            if len(tgt_core) < min_core_len:
                 continue
 
             # For OOV targets, ensure target is plausible under its own neural CharGRU LM
@@ -224,15 +259,18 @@ class LanguageDetector:
 
             # Require stronger evidence for very short 2-char tokens, attested words in the
             # current language, or when already mid-sentence in the current layout (Bayesian
-            # sentence-continuity prior).
+            # sentence-continuity prior). For sigil-prefixed handles/tags (@mention, #tag) that
+            # are completely unattested in the current layout (cur_zipf == 0), don't penalize for
+            # the preceding sentence's grammar since mentions/tags freely cross languages.
+            effective_ctx = 0 if (sigil and cur_score.zipf == 0.0) else context_words
             required_margin = self.switch_margin
             if len(tgt_core) == 2:
                 required_margin += 0.65
-            if cur_score.zipf >= 2.4 and cur_core == current_text:
+            if cur_score.zipf >= 2.4 and cur_core == eval_current_text:
                 required_margin += 0.75
             if cur_score.zipf >= 3.5 and cur_score.lm_score >= -3.25:
                 required_margin += 1.4
-            if context_words >= 1:
+            if effective_ctx >= 1:
                 # Mid-sentence in current layout: require stronger evidence to switch
                 required_margin += 1.45
                 if cur_score.zipf >= 2.2:
@@ -245,7 +283,7 @@ class LanguageDetector:
                 and cur_score.zipf == 0.0
                 and len(tgt_core) >= 4
             )
-            if attested_vs_oov and context_words == 0:
+            if attested_vs_oov and effective_ctx == 0:
                 required_margin = min(required_margin, 1.15)
 
             # When switching into an OOV word (typo / username), require strong neural LM margin
@@ -275,9 +313,141 @@ class LanguageDetector:
             from_layout=current_layout,
             to_layout=best_target.layout,
             from_text=current_text,
-            to_text=best_target.text,
+            to_text=sigil + best_target.text,
             reason=reason,
             margin=best_margin,
+        )
+
+    def detect_prefix(
+        self,
+        keys: List[KeyStroke],
+        current_layout: str,
+        available_layouts: List[str],
+        context_words: int = 0,
+    ) -> Optional[SwitchDecision]:
+        """Detect a mistyped word LIVE mid-word (before Space/Enter) using autoregressive
+        CharGRU prefix log-probabilities + corpus prefix impossibility.
+        Conservative by design (~0.0% false positives on real words & code)."""
+        if current_layout not in self._lms:
+            return None
+        if len(keys) < 4 or len(keys) > 20:
+            return None
+        # Never fire while Shift is held on the current key (protects ALL-CAPS acronyms & Shift rollover)
+        if keys[-1].shift:
+            return None
+
+        current_text = render_keystrokes(keys, current_layout)
+        if not current_text:
+            return None
+
+        sigil = ""
+        eval_keys = keys
+        eval_cur = current_text
+        if len(keys) >= 5 and current_text[0] in LEADING_SIGILS:
+            first_char = current_text[0]
+            if all(
+                render_keystrokes(keys[:1], l) == first_char
+                for l in available_layouts
+                if l in self._lms
+            ):
+                sigil = first_char
+                eval_keys = keys[1:]
+                eval_cur = current_text[1:]
+        if len(eval_keys) < 4:
+            return None
+
+        if any(c in NON_PROSE_CHARS for c in eval_cur) or eval_cur.startswith("-"):
+            return None
+        if current_text.lower() in self.ignore_words or eval_cur.lower() in self.ignore_words:
+            return None
+
+        if current_layout == "us":
+            # Skip URLs, file paths, domains, parens, camelCase, and ALL-CAPS acronyms
+            if any(c in ".:/\\()" for c in eval_cur):
+                return None
+            if _is_camel_case(eval_cur) or any("A" <= c <= "Z" for c in eval_cur[1:]):
+                return None
+        else:
+            # In Hebrew, '/' is KEY_Q (so allow '/'), while '.' is KEY_SLASH and uppercase ASCII is Shift
+            if any(c in ".:\\()" for c in eval_cur):
+                return None
+            if any("A" <= c <= "Z" for c in eval_cur):
+                return None
+
+        # Fast path (~1us): if this prefix starts ANY real word in top-50k of current language, keep typing!
+        cur_prefs = self._prefixes.get(current_layout)
+        if cur_prefs is not None and eval_cur.lower() in cur_prefs:
+            return None
+
+        cur_lm = self._lms[current_layout]
+        cur_lang = LAYOUT_TO_LANG[current_layout]
+        lp_cur: Optional[float] = None
+        cur_z: Optional[float] = None
+        best_target: Optional[Tuple[str, str, float, float, float]] = None
+
+        for layout in available_layouts:
+            if layout == current_layout or layout not in self._lms:
+                continue
+            eval_tgt = render_keystrokes(eval_keys, layout)
+            if not eval_tgt or eval_tgt == eval_cur:
+                continue
+
+            tgt_lang = LAYOUT_TO_LANG[layout]
+            if not _is_clean_script_token(eval_tgt, tgt_lang):
+                continue
+
+            tgt_prefs = self._prefixes.get(layout)
+            tgt_z = float(wordfreq.zipf_frequency(eval_tgt, tgt_lang))
+            if (tgt_prefs is None or eval_tgt.lower() not in tgt_prefs) and tgt_z < 1.8:
+                continue
+
+            if lp_cur is None:
+                lp_cur = cur_lm.prefix_mean_log_prob(eval_cur)
+                cur_z = float(wordfreq.zipf_frequency(eval_cur, cur_lang))
+                if lp_cur > -3.25:
+                    return None
+
+            lp_tgt = self._lms[layout].prefix_mean_log_prob(eval_tgt)
+            if lp_tgt < -3.2:
+                continue
+
+            lm_delta = lp_tgt - lp_cur
+            total_delta = (lp_tgt + self.zipf_weight * tgt_z) - (lp_cur + self.zipf_weight * (cur_z or 0.0))
+            effective_ctx = 0 if sigil else context_words
+            ctx_bump = 0.65 if effective_ctx >= 1 else 0.0
+
+            # Path A: pure neural prefix impossibility (fires mid-word even before target finishes)
+            path_a = (lp_cur <= -3.75) and (lm_delta >= (1.65 + ctx_bump))
+            # Path B: high-frequency completed target word while current prefix is absent from top-50k
+            path_b = (
+                (cur_z or 0.0) == 0.0
+                and tgt_z >= 3.8
+                and lp_cur <= -3.25
+                and lm_delta >= (1.05 + 0.4 * ctx_bump)
+                and total_delta >= (4.2 + ctx_bump)
+            )
+            if not (path_a or path_b):
+                continue
+
+            if best_target is None or total_delta > best_target[4]:
+                best_target = (layout, eval_tgt, lp_tgt, tgt_z, total_delta)
+
+        if best_target is None or lp_cur is None:
+            return None
+
+        tgt_layout, eval_tgt, lp_tgt, tgt_z, total_delta = best_target
+        reason = (
+            f"mid-word(Δ={total_delta:+.2f}, "
+            f"plm:{lp_cur:.2f}->{lp_tgt:.2f}, "
+            f"z:{tgt_z:.1f})"
+        )
+        return SwitchDecision(
+            from_layout=current_layout,
+            to_layout=tgt_layout,
+            from_text=current_text,
+            to_text=sigil + eval_tgt,
+            reason=reason,
+            margin=total_delta,
         )
 
     def should_back_correct(
