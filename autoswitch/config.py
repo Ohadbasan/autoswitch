@@ -34,7 +34,9 @@ class Config:
     layouts: list[str] = field(default_factory=lambda: ["us", "il"])
     # Minimum word length to auto-switch (2 is smart-gated; set to 3 to be even more conservative)
     min_word_length: int = 2
-    # Double-tap Right Shift within this window (ms) to undo last auto-switch or manually convert last word
+    # Automatically switch to Latin ('us') before forwarding Ctrl/Alt letter shortcuts when in Hebrew
+    switch_on_shortcut: bool = True
+    # Double-tap Right Shift within this window (ms) to toggle autoswitch on/off
     manual_hotkey_enabled: bool = True
     manual_hotkey_window_ms: int = 380
     # Timing tuning (ms) for virtual keystroke injection
@@ -68,6 +70,7 @@ class Config:
             "enabled": self.enabled,
             "layouts": self.layouts,
             "min_word_length": self.min_word_length,
+            "switch_on_shortcut": self.switch_on_shortcut,
             "manual_hotkey_enabled": self.manual_hotkey_enabled,
             "manual_hotkey_window_ms": self.manual_hotkey_window_ms,
             "key_delay_ms": self.key_delay_ms,

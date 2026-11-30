@@ -59,6 +59,8 @@ class TestCrossPlatformMappings(unittest.TestCase):
     def test_macos_input_source_id_parsing(self) -> None:
         self.assertEqual(parse_mac_input_source_id("com.apple.keylayout.US"), "us")
         self.assertEqual(parse_mac_input_source_id("com.apple.keylayout.ABC"), "us")
+        self.assertIsNone(parse_mac_input_source_id("com.apple.keylayout.ABC-AZERTY"))
+        self.assertIsNone(parse_mac_input_source_id("com.apple.keylayout.ABC-QWERTZ"))
         self.assertEqual(parse_mac_input_source_id("com.apple.keylayout.Hebrew"), "il")
         self.assertEqual(parse_mac_input_source_id("com.apple.keylayout.Hebrew-PC"), "il")
         self.assertIsNone(parse_mac_input_source_id("com.apple.keylayout.Hebrew-QWERTY"))

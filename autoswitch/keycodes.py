@@ -99,6 +99,10 @@ CTRL_KEYS = frozenset({KEY_LEFTCTRL, KEY_RIGHTCTRL})
 ALT_KEYS = frozenset({KEY_LEFTALT, KEY_RIGHTALT})
 META_KEYS = frozenset({KEY_LEFTMETA, KEY_RIGHTMETA})
 NON_SHIFT_MODIFIERS = CTRL_KEYS | ALT_KEYS | META_KEYS
+# Ctrl and Left-Alt letter shortcuts should work in Latin even when typing in Hebrew;
+# Super (WM shortcuts) and Right-Alt (AltGr symbols/nikud) are excluded.
+SHORTCUT_SWITCH_MODIFIERS = CTRL_KEYS | frozenset({KEY_LEFTALT})
+SHORTCUT_EXCLUDE_MODIFIERS = META_KEYS | frozenset({KEY_RIGHTALT})
 
 # Navigation / editing keys that invalidate our tracked word buffer
 RESET_KEYS = frozenset({
@@ -266,6 +270,15 @@ def is_universal_trigger(code: int, shift: bool) -> bool:
 
 def is_enter_key(code: int) -> bool:
     return code in (KEY_ENTER, KEY_KPENTER)
+
+
+def is_layout_sensitive_key(code: int, from_layout: str, to_layout: str = "us") -> bool:
+    """Return True if pressing `code` produces a different character in `from_layout` vs `to_layout`."""
+    src_map = LAYOUTS.get(from_layout)
+    dst_map = LAYOUTS.get(to_layout)
+    if not src_map or not dst_map:
+        return False
+    return src_map.get(code) != dst_map.get(code)
 
 
 def string_to_keystrokes(text: str, layout: str) -> Optional[List[KeyStroke]]:

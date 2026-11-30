@@ -137,6 +137,8 @@ def parse_mac_input_source_id(source_id: str) -> Optional[str]:
             return None
         return "il"
     if any(k in low for k in (".us", ".abc", "british", "australian", "canadian", "english")):
+        if "azerty" in low or "qwertz" in low:
+            return None
         return "us"
     return None
 

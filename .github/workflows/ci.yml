@@ -29,6 +29,7 @@ jobs:
       - name: Probe real macOS Carbon TIS, Accessibility & CoreGraphics bindings
         run: |
           .runtime-venv/bin/python - <<'PY'
+          import ctypes
           import sys
           assert sys.platform == "darwin"
           from autoswitch.platform_mac import (
@@ -42,42 +43,61 @@ jobs:
               kTISPropertyInputSourceID,
               parse_mac_input_source_id,
           )
-          # List all built-in macOS Hebrew/English source IDs for verification
+          _carbon.TISEnableInputSource.argtypes = [ctypes.c_void_p]
+          _carbon.TISEnableInputSource.restype = ctypes.c_int32
+
+          # List built-in macOS Hebrew/English source IDs and enable Hebrew for live switch test
           arr = _carbon.TISCreateInputSourceList(None, True)
           sample_ids = []
+          hebrew_src = None
           for i in range(_cf.CFArrayGetCount(arr)):
               src = _cf.CFArrayGetValueAtIndex(arr, i)
               sid = _cfstring_to_py(_carbon.TISGetInputSourceProperty(src, kTISPropertyInputSourceID))
               if any(k in sid.lower() for k in ("hebrew", ".us", ".abc")):
                   sample_ids.append((sid, parse_mac_input_source_id(sid)))
-          _cf.CFRelease(arr)
+              if sid == "com.apple.keylayout.Hebrew":
+                  hebrew_src = src
           print("Sample built-in macOS source IDs:", sample_ids)
+          assert hebrew_src is not None, "Expected com.apple.keylayout.Hebrew on macOS"
+          enable_rc = _carbon.TISEnableInputSource(hebrew_src)
+          print("TISEnableInputSource(Hebrew) rc:", enable_rc)
+          _cf.CFRelease(arr)
 
           lm = MacLayoutManager()
           cur = lm.get_current_layout()
           sources = lm.get_sources()
           print("Current layout:", cur)
           print("Detected sources:", sources)
-          assert cur is not None, "Expected non-None current layout on macOS"
-          assert len(sources) >= 1, "Expected at least 1 keyboard source on macOS"
+          assert cur == "us", f"Expected 'us', got {cur!r}"
+          assert "us" in sources and "il" in sources, f"Expected both us & il in {sources!r}"
+
+          # Live real macOS layout switching test: us -> il -> us!
+          switched_il = lm.switch_to("il", lambda _m: None)
+          print("Switched to il:", switched_il, "current:", lm.get_current_layout())
+          assert switched_il and lm.get_current_layout() == "il"
+
+          switched_us = lm.switch_to("us", lambda _m: None)
+          print("Switched back to us:", switched_us, "current:", lm.get_current_layout())
+          assert switched_us and lm.get_current_layout() == "us"
 
           trusted = is_accessibility_trusted(prompt=False)
           print("AXIsProcessTrusted:", trusted)
-          assert trusted is False, "Expected headless CI to lack Accessibility permission"
 
           vk = MacVirtualKeyboard(key_delay_ms=0.0)
           assert vk._source is not None, "Expected valid private CGEventSource"
           vk.close()
 
           mon = MacInputMonitor()
-          assert mon.keyboards == [], "Monitor must refuse to start silently without Accessibility"
-          assert len(mon.permission_errors) == 1
-          print("Permission error shown to user:\n" + mon.permission_errors[0])
+          print("Keyboards:", mon.keyboards, "permission_errors:", mon.permission_errors)
+          if trusted:
+              assert len(mon.keyboards) == 1
+          else:
+              assert mon.keyboards == [] and len(mon.permission_errors) == 1
           print("CapsLock:", mon.is_capslock_on())
           events, ready = mon.poll(timeout=0.05)
           assert events == [] and ready == []
           mon.close()
-          print("macOS backend probe OK!")
+          print("macOS live TIS switching & CoreGraphics probe OK!")
           PY
 
       - name: Run uninstall.sh --purge and verify clean removal

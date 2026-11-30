@@ -26,8 +26,11 @@ from .keycodes import (
     PRINTABLE_KEYS,
     RESET_KEYS,
     SHIFT_KEYS,
+    SHORTCUT_EXCLUDE_MODIFIERS,
+    SHORTCUT_SWITCH_MODIFIERS,
     KeyStroke,
     is_enter_key,
+    is_layout_sensitive_key,
     is_universal_trigger,
     render_keystrokes,
 )
@@ -232,6 +235,64 @@ class AutoSwitchDaemon:
             time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
         self.vkbd.press(trigger.code)
         return switched
+
+    def _maybe_switch_for_shortcut(self, code: int) -> None:
+        """In pass-through mode, if the user presses a Ctrl/Alt letter shortcut (like Ctrl+x
+        followed by l in OpenCode, or Ctrl+c/v/f/z) while in a non-Latin layout (e.g. Hebrew),
+        cleanly switch to 'us' BEFORE forwarding the shortcut key so the app receives a valid
+        Latin shortcut AND any follow-up chord key (like 'l') is also in Latin."""
+        if (
+            not self._passthrough
+            or not self.enabled
+            or not self.config.switch_on_shortcut
+            or self.vkbd is None
+            or code not in PRINTABLE_KEYS
+        ):
+            return
+        if not (self._held_mods & SHORTCUT_SWITCH_MODIFIERS):
+            return
+        if self._held_mods & SHORTCUT_EXCLUDE_MODIFIERS:
+            return
+
+        current_layout = self.layout_mgr.get_current_layout()
+        if not current_layout or current_layout == "us":
+            return
+        sources = self.layout_mgr.get_sources()
+        if "us" not in sources or "us" not in self.config.layouts:
+            return
+        if not is_layout_sensitive_key(code, current_layout, "us"):
+            return
+
+        released = self.vkbd.release_all_held() if hasattr(self.vkbd, "release_all_held") else []
+        held_mods_to_restore = [
+            c for c in released if c in NON_SHIFT_MODIFIERS or c in SHIFT_KEYS
+        ]
+
+        switched = self.layout_mgr.switch_to(
+            "us",
+            self.vkbd.send_switch_layout,
+            timeout_ms=self.config.switch_timeout_ms,
+            settle_ms=self.config.switch_settle_ms,
+        )
+        for mc in held_mods_to_restore:
+            self.vkbd.press(mc)
+        if held_mods_to_restore:
+            time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
+
+        if switched:
+            self._switch_count += 1
+            key_label = render_keystrokes([KeyStroke(code, False)], "us") or str(code)
+            log.info("Shortcut switch [%s -> us]: shortcut+%r", current_layout, key_label)
+            self._recent_switches.appendleft(
+                {
+                    "time": time.strftime("%H:%M:%S"),
+                    "from": current_layout,
+                    "to": "us",
+                    "from_text": f"shortcut+{render_keystrokes([KeyStroke(code, False)], current_layout)}",
+                    "to_text": f"shortcut+{key_label}",
+                    "reason": "shortcut",
+                }
+            )
 
     # --- Passive mode helpers (macOS / Windows / non-passthrough tests) ---
     def _consume_rollover_event(
@@ -676,8 +737,10 @@ class AutoSwitchDaemon:
             self._forward(code, 0)
             return
 
-        # Shortcut (Ctrl/Alt/Super held): always forward and clear buffer
+        # Shortcut (Ctrl/Alt/Super held): optionally switch to 'us' first (pass-through), then forward
         if self._held_mods:
+            if val == 1:
+                self._maybe_switch_for_shortcut(code)
             self._forward(code, val)
             self._clear_buffer(clear_history=True)
             return

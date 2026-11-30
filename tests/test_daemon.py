@@ -19,17 +19,24 @@ from autoswitch.detector import LanguageDetector
 from autoswitch.input_io import RawKeyEvent
 from autoswitch.keycodes import (
     BTN_LEFT,
+    KEY_0,
     KEY_1,
+    KEY_4,
     KEY_BACKSPACE,
     KEY_C,
     KEY_ENTER,
+    KEY_L,
     KEY_LEFT,
     KEY_LEFTCTRL,
+    KEY_LEFTMETA,
     KEY_LEFTSHIFT,
+    KEY_RIGHTALT,
     KEY_RIGHTSHIFT,
     KEY_SLASH,
     KEY_SPACE,
+    KEY_X,
     LAYOUTS,
+    NON_SHIFT_MODIFIERS,
     KeyStroke,
     render_keystrokes,
     string_to_keystrokes,
@@ -521,8 +528,17 @@ class SimulatedPassthroughDesktop:
         self.capslock = False
         self._uinput_held: set[int] = set()
         self.switch_calls = 0
+        self.shortcuts_seen: List[tuple] = []
 
     def _apply_uinput_press(self, code: int) -> None:
+        if code in NON_SHIFT_MODIFIERS or code in {KEY_LEFTSHIFT, KEY_RIGHTSHIFT}:
+            return
+        mods = self._uinput_held & NON_SHIFT_MODIFIERS
+        if mods:
+            pair = LAYOUTS[self.layout].get(code)
+            ch = (pair[1] if (self._uinput_held & {KEY_LEFTSHIFT, KEY_RIGHTSHIFT}) else pair[0]) if pair else str(code)
+            self.shortcuts_seen.append((frozenset(mods), bool(self._uinput_held & {KEY_LEFTSHIFT, KEY_RIGHTSHIFT}), ch, self.layout))
+            return
         if code == KEY_SPACE:
             self.text += " "
             return
@@ -713,6 +729,79 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop.text, "שלום\n")
         self.assertEqual(desktop.layout, "il")
         self.assertEqual(desktop._uinput_held, set())
+
+    def test_ctrl_x_l_chord_in_hebrew_switches_to_us_before_shortcut(self) -> None:
+        """OpenCode chord Ctrl+x then l while in Hebrew ('il') must switch to 'us' BEFORE
+        Ctrl+x reaches the app, so the app sees clean Ctrl+x ('us') and then 'l' ('us')."""
+        desktop, daemon = self._make_daemon("il")
+        evs = [
+            desktop.physical_event(KEY_LEFTCTRL, 1),
+            desktop.physical_event(KEY_X, 1),
+            desktop.physical_event(KEY_X, 0),
+            desktop.physical_event(KEY_LEFTCTRL, 0),
+            desktop.physical_event(KEY_L, 1),
+            desktop.physical_event(KEY_L, 0),
+        ]
+        daemon.process_events(evs)
+        self.assertEqual(desktop.layout, "us")
+        self.assertEqual(desktop.switch_calls, 1)
+        self.assertEqual(
+            desktop.shortcuts_seen,
+            [(frozenset({KEY_LEFTCTRL}), False, "x", "us")],
+        )
+        self.assertEqual(desktop.text, "l")
+        self.assertEqual(desktop._uinput_held, set())
+
+    def test_ctrl_shift_c_preserves_shift_and_switches_to_us(self) -> None:
+        desktop, daemon = self._make_daemon("il")
+        evs = [
+            desktop.physical_event(KEY_LEFTCTRL, 1),
+            desktop.physical_event(KEY_LEFTSHIFT, 1),
+            desktop.physical_event(KEY_C, 1),
+            desktop.physical_event(KEY_C, 0),
+            desktop.physical_event(KEY_LEFTSHIFT, 0),
+            desktop.physical_event(KEY_LEFTCTRL, 0),
+        ]
+        daemon.process_events(evs)
+        self.assertEqual(desktop.layout, "us")
+        self.assertEqual(
+            desktop.shortcuts_seen,
+            [(frozenset({KEY_LEFTCTRL}), True, "C", "us")],
+        )
+        self.assertEqual(desktop._uinput_held, set())
+
+    def test_non_letter_and_super_and_altgr_shortcuts_do_not_switch(self) -> None:
+        """Super+x, Ctrl+Left, Ctrl+Backspace, Ctrl+0, AltGr+4 must stay in Hebrew."""
+        desktop, daemon = self._make_daemon("il")
+        combos = [
+            (KEY_LEFTMETA, KEY_X),
+            (KEY_LEFTCTRL, KEY_LEFT),
+            (KEY_LEFTCTRL, KEY_BACKSPACE),
+            (KEY_LEFTCTRL, KEY_0),
+            (KEY_RIGHTALT, KEY_4),
+        ]
+        for mod, key in combos:
+            daemon.process_events([
+                desktop.physical_event(mod, 1),
+                desktop.physical_event(key, 1),
+                desktop.physical_event(key, 0),
+                desktop.physical_event(mod, 0),
+            ])
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop.switch_calls, 0)
+        self.assertEqual(desktop._uinput_held, set())
+
+    def test_paused_daemon_does_not_switch_on_shortcut(self) -> None:
+        desktop, daemon = self._make_daemon("il")
+        daemon.enabled = False
+        daemon.process_events([
+            desktop.physical_event(KEY_LEFTCTRL, 1),
+            desktop.physical_event(KEY_X, 1),
+            desktop.physical_event(KEY_X, 0),
+            desktop.physical_event(KEY_LEFTCTRL, 0),
+        ])
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop.switch_calls, 0)
 
 
 if __name__ == "__main__":
