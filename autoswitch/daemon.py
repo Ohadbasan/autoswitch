@@ -23,6 +23,9 @@ from .config import (
 from .detector import LanguageDetector
 from .input_io import RawKeyEvent
 from .keycodes import (
+    ALT_KEYS,
+    CTRL_KEYS,
+    KEY_A,
     KEY_APOSTROPHE,
     KEY_BACKSPACE,
     KEY_COMMA,
@@ -134,6 +137,7 @@ class AutoSwitchDaemon:
         self._buf_poisoned = False
         self._poison_bs_count = 0
         self._last_bs_time = 0.0
+        self._just_selected_all = False
 
         # Customizable keyboard toggle hotkey state
         self._hk_down_at = 0.0
@@ -212,6 +216,7 @@ class AutoSwitchDaemon:
         self._word_mid_switched = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
+        self._just_selected_all = False
         if clear_history:
             self._last_completed = None
             self._word_chain.clear()
@@ -785,6 +790,7 @@ class AutoSwitchDaemon:
         self._word_mid_switched = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
+        self._just_selected_all = False
         is_enter = is_enter_key(trigger.code)
 
         if poisoned or not keys:
@@ -841,6 +847,25 @@ class AutoSwitchDaemon:
         decision = self.detector.detect(
             keys, current_layout, available, context_words=context_words
         )
+        # If a high-confidence current-layout swap/repeat typo (e.g. 'abck' -> 'back',
+        # 'thsi' -> 'this', 'yuo' -> 'you') competes with a rare/obscure other-layout word
+        # (e.g. 'שנבל', 'אידן'), prefer the in-layout typo fix over an accidental switch.
+        preferred_typo = None
+        if (
+            decision is not None
+            and self.config.minor_typo_correction
+            and decision.to_layout != current_layout
+        ):
+            cand_typo = self.detector.suggest_minor_typo(keys, current_layout)
+            if cand_typo is not None and cand_typo.kind in ("swap", "repeat"):
+                sw_z = decision.to_zipf
+                tp_z = cand_typo.to_zipf
+                if (sw_z < 4.0 and (tp_z - sw_z) >= 1.8) or (
+                    context_words >= 1 and sw_z < 4.8 and (tp_z - sw_z) >= 1.5
+                ):
+                    preferred_typo = cand_typo
+                    decision = None
+
         if decision is None:
             # Hebrew comma typed as `'` right after an English word in a Hebrew sentence
             # (e.g. `אני עובד על worker' ` -> `אני עובד על worker, `)
@@ -901,7 +926,11 @@ class AutoSwitchDaemon:
 
             # Opt-out minimal single-char typo correction (repetition, adjacent swap, or omission)
             if self.config.minor_typo_correction:
-                typo = self.detector.suggest_minor_typo(keys, current_layout)
+                typo = (
+                    preferred_typo
+                    if preferred_typo is not None
+                    else self.detector.suggest_minor_typo(keys, current_layout)
+                )
                 if typo is not None:
                     log.info(
                         "Minor typo fix [%s] (%s): %r -> %r",
@@ -1220,6 +1249,12 @@ class AutoSwitchDaemon:
 
         # Shortcut (Ctrl/Alt/Super held): optionally switch to 'us' first (pass-through), then forward
         if self._held_mods:
+            is_select_all = (
+                val == 1
+                and code == KEY_A
+                and bool(self._held_mods & (CTRL_KEYS | META_KEYS))
+                and not (self._held_mods & ALT_KEYS)
+            )
             if val == 1:
                 if code == KEY_SPACE and (self._held_mods & META_KEYS):
                     self._fix_trailing_apostrophe_before_switch_shortcut()
@@ -1227,6 +1262,8 @@ class AutoSwitchDaemon:
                     self._maybe_switch_for_shortcut(code)
             self._forward(code, val)
             self._clear_buffer(clear_history=True)
+            if is_select_all:
+                self._just_selected_all = True
             return
 
         shift = bool(self._held_shift)
@@ -1254,6 +1291,11 @@ class AutoSwitchDaemon:
             self._forward(code, val)
             self._last_auto = None
             self._last_completed = None
+            if self._just_selected_all:
+                # Deleting a Ctrl+A / Cmd+A selection leaves an empty field; never poison.
+                self._buf_poisoned = False
+                self._poison_bs_count = 0
+                return
             if self._word_buf:
                 self._word_buf.pop()
                 if not self._word_buf:
@@ -1276,6 +1318,7 @@ class AutoSwitchDaemon:
 
         # Printable character: forward and record in buffer (with live mid-word switch in pass-through)
         if code in PRINTABLE_KEYS:
+            self._just_selected_all = False
             self._last_auto = None
             if self._buf_poisoned and not self._word_buf:
                 if (

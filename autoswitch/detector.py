@@ -58,6 +58,7 @@ class SwitchDecision:
     to_text: str
     reason: str
     margin: float = 0.0
+    to_zipf: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,7 @@ class TypoDecision:
     keys: List[KeyStroke]
     kind: str  # "repeat", "swap", or "omit"
     reason: str
+    to_zipf: float = 0.0
 
 
 def _strip_outer_punct(text: str, layout: str) -> str:
@@ -96,6 +98,16 @@ def _is_clean_script_token(core: str, lang: str) -> bool:
             return False
         return all(("\u05d0" <= c <= "\u05ea") or c in ("'", '"', "-") for c in core)
     return True
+
+
+def _single_token_zipf(word: str, lang: str) -> float:
+    """Return wordfreq Zipf frequency, requiring apostrophe words to tokenize as a single
+    token so bogus splits (e.g. "we'er" -> ['we', 'er']) don't get inflated Zipf scores."""
+    if "'" in word:
+        toks = wordfreq.tokenize(word, lang)
+        if len(toks) != 1 or toks[0] != word:
+            return 0.0
+    return float(wordfreq.zipf_frequency(word, lang))
 
 
 def _compound_zipf(word: str, lang: str) -> float:
@@ -375,6 +387,7 @@ class LanguageDetector:
             to_text=prefix_out + best_target.text,
             reason=reason,
             margin=best_margin,
+            to_zipf=best_target.zipf,
         )
 
     def detect_prefix(
@@ -596,8 +609,20 @@ class LanguageDetector:
         core = _strip_outer_punct(word, layout)
         if len(core) < 3 or not _is_clean_script_token(core, lang):
             return None
-        if any(c in "-'\"" for c in core):
+        if any(c in '-"' for c in core):
             return None
+        has_apos = "'" in core
+        if has_apos:
+            # Support English contractions with an internal apostrophe (or accidental double `''`),
+            # while never altering Hebrew geresh/abbreviations, leading/trailing quotes, or
+            # productive English `'s` possessives (e.g. `uri's`, `hat's`, `app's`, `her's`).
+            if layout != "us" or core.startswith("'") or core.endswith("'"):
+                return None
+            apos_count = core.count("'")
+            if apos_count > 2 or (apos_count == 2 and "''" not in core):
+                return None
+            if core.lower().endswith("'s"):
+                return None
         if word.lower() in self.ignore_words or core.lower() in self.ignore_words:
             return None
         # Preserve intentional 4+ trailing elongations ('noooo', 'soooo', 'חחחח');
@@ -615,12 +640,12 @@ class LanguageDetector:
             is_title = False
             low = core
 
-        cur_z = float(wordfreq.zipf_frequency(low, lang))
+        cur_z = _single_token_zipf(low, lang)
         # Never touch real words (even informal slang like 'oof'=3.15, 'thee'=4.3, 'form'=5.4)
         # or valid two-word compounds like 'tailscale', 'autoswitch', 'wireguard', 'opencode'
         if cur_z >= 3.05:
             return None
-        if cur_z == 0.0 and _compound_zipf(low, lang) >= 3.5:
+        if not has_apos and cur_z == 0.0 and _compound_zipf(low, lang) >= 3.5:
             return None
 
         # Candidate set 1: single-char repetition (dedup) & adjacent-char swap
@@ -633,6 +658,29 @@ class LanguageDetector:
                 cands_swap.add(low[:i] + low[i + 1] + low[i] + low[i + 2 :])
         cands_rep.discard(low)
         cands_swap.discard(low)
+
+        # For English words with a single internal apostrophe:
+        # 1) Pure apostrophe shift within ±2 (e.g. "hav'ent" -> "haven't", "shoul'dnt" -> "shouldn't")
+        # 2) Hand-rollover across the apostrophe: 1 adjacent letter swap + apostrophe shifted by ±1
+        #    (e.g. "shouln'dt" -> "shouldn't", "couln'dt" -> "couldn't", "wouln'dt" -> "wouldn't", "yoru'e" -> "you're")
+        cands_apos_roll: Set[str] = set()
+        if has_apos and low.count("'") == 1:
+            ap = low.index("'")
+            letters = low[:ap] + low[ap + 1 :]
+            for pos in range(1, len(letters)):
+                if pos != ap and abs(pos - ap) <= 2:
+                    c = letters[:pos] + "'" + letters[pos:]
+                    if c != low:
+                        cands_swap.add(c)
+            for i in range(len(letters) - 1):
+                if letters[i] != letters[i + 1]:
+                    swapped = letters[:i] + letters[i + 1] + letters[i] + letters[i + 2 :]
+                    for pos in (ap - 1, ap, ap + 1):
+                        if 1 <= pos < len(swapped):
+                            c = swapped[:pos] + "'" + swapped[pos:]
+                            if c != low:
+                                cands_apos_roll.add(c)
+            cands_apos_roll -= (cands_rep | cands_swap)
 
         # Candidate set 2: single-char omission (insert 1 letter, only for len >= 4 & rare/unattested)
         cands_omit: Set[str] = set()
@@ -660,13 +708,19 @@ class LanguageDetector:
                 return None
             scored: List[Tuple[float, str]] = []
             for c in cands:
-                z = float(wordfreq.zipf_frequency(c, lang))
-                if allow_compound and cur_z == 0.0 and len(c) >= 6:
-                    cz = _compound_zipf(c, lang)
-                    if cz > z and cz >= 3.5:
-                        z = cz
+                if has_apos and (c.startswith("'") or c.endswith("'")):
+                    continue
+                z = _single_token_zipf(c, lang)
                 if z >= min_z:
                     scored.append((z, c))
+            # Only fall back to two-word compound scoring when no real dictionary word matches,
+            # so bogus splits like "key+broad" never shadow real words like "keyboard".
+            if not scored and allow_compound and not has_apos and cur_z == 0.0:
+                for c in cands:
+                    if len(c) >= 6:
+                        cz = _compound_zipf(c, lang)
+                        if cz >= min_z and cz >= 3.5:
+                            scored.append((cz, c))
             if not scored:
                 return None
             scored.sort(reverse=True)
@@ -693,7 +747,7 @@ class LanguageDetector:
         else:
             min_dlm_rs = 0.45
 
-        # Prefer repetition/swap first (highest precision), then omission
+        # Prefer repetition/swap first (highest precision), then apostrophe rollover, then omission
         kind = ""
         picked = _pick(
             cands_rep | cands_swap,
@@ -705,7 +759,17 @@ class LanguageDetector:
         )
         if picked is not None:
             kind = "repeat" if picked[0] in cands_rep else "swap"
-        elif cands_omit:
+        elif cands_apos_roll:
+            picked = _pick(
+                cands_apos_roll,
+                min_z=4.2,
+                min_gap=1.2,
+                min_z_over_cur=3.0,
+                min_dlm=0.80,
+            )
+            if picked is not None:
+                kind = "swap"
+        if picked is None and cands_omit:
             if len(low) >= 7 and cur_z == 0.0:
                 min_z_omit = 2.9
             elif len(low) == 4:
@@ -714,12 +778,17 @@ class LanguageDetector:
                 min_z_omit = 3.8
             else:
                 min_z_omit = 3.5
+            if has_apos:
+                min_z_omit = max(min_z_omit, 4.4)
+                min_dlm_omit = 0.30
+            else:
+                min_dlm_omit = 0.45 if cur_z > 0.0 else 0.18
             picked = _pick(
                 cands_omit,
                 min_z=min_z_omit,
                 min_gap=1.3,
                 min_z_over_cur=2.8,
-                min_dlm=(0.45 if cur_z > 0.0 else 0.18),
+                min_dlm=min_dlm_omit,
             )
             if picked is not None:
                 kind = "omit"
@@ -746,4 +815,5 @@ class LanguageDetector:
             keys=fixed_keys,
             kind=kind,
             reason=reason,
+            to_zipf=best_z,
         )

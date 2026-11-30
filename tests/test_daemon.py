@@ -22,6 +22,7 @@ from autoswitch.keycodes import (
     KEY_0,
     KEY_1,
     KEY_4,
+    KEY_A,
     KEY_APOSTROPHE,
     KEY_BACKSPACE,
     KEY_C,
@@ -1002,6 +1003,43 @@ class TestDaemonPassthrough(unittest.TestCase):
         daemon2.process_events(evs2)
         self.assertEqual(desktop2.text, "תריץ /help ")
         self.assertEqual(desktop2.layout, "us")
+
+    def test_contraction_typos_select_all_backspace_and_typo_over_obscure_switch(self) -> None:
+        """1) Ctrl+A + Backspace must NOT poison the first word ('somehwere' -> 'somewhere').
+        2) Contraction typos like \"shouln'dt\" -> \"shouldn't\" must be fixed in-layout.
+        3) High-confidence English 1-swap typos ('abck' -> 'back', 'thsi' -> 'this') must not
+           accidentally switch to rare Hebrew words ('שנבל', 'אידן'), while common Hebrew words
+           ('tunr' -> 'אומר', 'fnu' -> 'כמו') still switch normally."""
+        desktop, daemon = self._make_daemon("us")
+        desktop.text = "old draft"
+        # Ctrl+A then Backspace clears the field cleanly
+        daemon.process_events([
+            desktop.physical_event(KEY_LEFTCTRL, 1),
+            desktop.physical_event(KEY_A, 1),
+            desktop.physical_event(KEY_A, 0),
+            desktop.physical_event(KEY_LEFTCTRL, 0),
+            desktop.physical_event(KEY_BACKSPACE, 1),
+            desktop.physical_event(KEY_BACKSPACE, 0),
+        ])
+        desktop.text = ""
+        for w in ["somehwere", "we", "need", "to", "say", "-", "you", "shouln'dt", "install", "assistnat"]:
+            daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "somewhere we need to say - you shouldn't install assistant ")
+        self.assertEqual(desktop.layout, "us")
+
+        # 'abck' and 'thsi' must fix to 'back' / 'this' instead of switching to rare Hebrew
+        desktop2, daemon2 = self._make_daemon("us")
+        for w in ["go", "abck", "to", "thsi"]:
+            daemon2.process_events(_tap_keystrokes(desktop2, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(desktop2.text, "go back to this ")
+        self.assertEqual(desktop2.layout, "us")
+
+        # Common Hebrew words typed in US ('tunr' -> 'אומר', 'fnu' -> 'כמו') must STILL switch!
+        desktop3, daemon3 = self._make_daemon("us")
+        for w in ["אומר", "כמו"]:
+            daemon3.process_events(_tap_keystrokes(desktop3, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(desktop3.text, "אומר כמו ")
+        self.assertEqual(desktop3.layout, "il")
 
 
 if __name__ == "__main__":
