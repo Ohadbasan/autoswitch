@@ -180,19 +180,50 @@ class EvdevMonitor:
         self.is_passthrough = passthrough
         self.permission_errors: List[str] = []
 
+    @staticmethod
+    def _drain_fd(fd: int) -> None:
+        while True:
+            try:
+                data = os.read(fd, INPUT_EVENT_SIZE * 64)
+                if not data:
+                    break
+            except OSError:
+                break
+
+    def _try_grab_device_atomically(self, dev: InputDevice) -> bool:
+        """Grab a keyboard ONLY when zero keys are held both immediately before AND
+        immediately after EVIOCGRAB. If a key went down in the microsecond before
+        EVIOCGRAB (meaning the compositor saw KEY_DOWN and we would steal KEY_UP,
+        permanently sticking that key in Wayland/Mutter), immediately ungrab and retry later."""
+        if not dev.is_keyboard or dev.grabbed:
+            return True
+        if _any_key_held(dev.fd):
+            return False
+        try:
+            fcntl.ioctl(dev.fd, EVIOCGRAB, 1)
+        except OSError:
+            return False
+        if _any_key_held(dev.fd):
+            try:
+                fcntl.ioctl(dev.fd, EVIOCGRAB, 0)
+            except OSError:
+                pass
+            return False
+        self._drain_fd(dev.fd)
+        dev.grabbed = True
+        return True
+
     def _grab_device_cleanly(self, dev: InputDevice) -> None:
         if not dev.is_keyboard or dev.grabbed:
             return
-        # Wait briefly so any key currently down (e.g. Enter that started the service)
-        # releases before we grab, preventing stuck keys in Mutter.
+        # Wait briefly for any currently held key to release, then grab atomically.
+        # If the user is actively typing through the window, NEVER force-grab while a key
+        # is held (which would stick that key in Mutter/libinput); defer to poll() instead.
         deadline = time.monotonic() + 0.25
-        while _any_key_held(dev.fd) and time.monotonic() < deadline:
-            time.sleep(0.01)
-        try:
-            fcntl.ioctl(dev.fd, EVIOCGRAB, 1)
-            dev.grabbed = True
-        except OSError:
-            pass
+        while time.monotonic() < deadline:
+            if self._try_grab_device_atomically(dev):
+                return
+            time.sleep(0.005)
 
     def scan(self, force: bool = False) -> None:
         now = time.monotonic()
@@ -335,14 +366,29 @@ class EvdevMonitor:
         self, extra_fds: Optional[List[int]] = None, timeout: float = 0.2
     ) -> Tuple[List[RawKeyEvent], List[int]]:
         self.scan()
-        fd_map: Dict[int, InputDevice] = {d.fd: d for d in self._devices.values()}
+        pending_grab = False
+        if self.is_passthrough:
+            for dev in self.keyboards:
+                if not dev.grabbed:
+                    if not self._try_grab_device_atomically(dev):
+                        pending_grab = True
+                        # Drain events while ungrabbed so Mutter handles them directly
+                        # without autoswitch forwarding duplicates through uinput.
+                        self._drain_fd(dev.fd)
+
+        fd_map: Dict[int, InputDevice] = {
+            d.fd: d
+            for d in self._devices.values()
+            if (not self.is_passthrough) or (not d.is_keyboard) or d.grabbed
+        }
         watch_fds = list(fd_map.keys()) + (extra_fds or [])
+        effective_timeout = min(timeout, 0.015) if pending_grab else timeout
         if not watch_fds:
-            time.sleep(min(timeout, 0.2))
+            time.sleep(min(effective_timeout, 0.2))
             return [], []
 
         try:
-            readable, _, _ = select.select(watch_fds, [], [], timeout)
+            readable, _, _ = select.select(watch_fds, [], [], effective_timeout)
         except (InterruptedError, ValueError):
             return [], []
 

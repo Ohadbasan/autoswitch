@@ -77,6 +77,46 @@ class TestCrossPlatformMappings(unittest.TestCase):
         argb = _rgba_to_argb_network(active)
         self.assertEqual(len(argb), 24 * 24 * 4)
 
+    def test_evdev_atomic_grab_never_sticks_held_keys(self) -> None:
+        """_try_grab_device_atomically must refuse to grab while keys are held AND
+        immediately ungrab if a key goes down in the TOCTOU window during EVIOCGRAB."""
+        import sys
+        from unittest import mock
+
+        if sys.platform != "linux":
+            return
+
+        from autoswitch import input_io
+
+        mon = input_io.EvdevMonitor(passthrough=True)
+        dev = input_io.InputDevice(path="/dev/input/fake", fd=99, name="Fake Kbd", is_keyboard=True, is_pointer=False)
+
+        # Case 1: key already held before grab -> must not call EVIOCGRAB at all
+        with mock.patch.object(input_io, "_any_key_held", return_value=True), \
+             mock.patch.object(input_io.fcntl, "ioctl") as m_ioctl:
+            self.assertFalse(mon._try_grab_device_atomically(dev))
+            self.assertFalse(dev.grabbed)
+            m_ioctl.assert_not_called()
+
+        # Case 2: TOCTOU race — clear before EVIOCGRAB, key pressed right as EVIOCGRAB runs -> must IMMEDIATELY ungrab!
+        with mock.patch.object(input_io, "_any_key_held", side_effect=[False, True]), \
+             mock.patch.object(input_io.fcntl, "ioctl") as m_ioctl:
+            self.assertFalse(mon._try_grab_device_atomically(dev))
+            self.assertFalse(dev.grabbed)
+            self.assertEqual(
+                m_ioctl.call_args_list,
+                [mock.call(99, input_io.EVIOCGRAB, 1), mock.call(99, input_io.EVIOCGRAB, 0)],
+            )
+
+        # Case 3: clear both before and after EVIOCGRAB -> succeeds and drains stale bytes
+        with mock.patch.object(input_io, "_any_key_held", side_effect=[False, False]), \
+             mock.patch.object(input_io.fcntl, "ioctl") as m_ioctl, \
+             mock.patch.object(input_io.EvdevMonitor, "_drain_fd") as m_drain:
+            self.assertTrue(mon._try_grab_device_atomically(dev))
+            self.assertTrue(dev.grabbed)
+            m_ioctl.assert_called_once_with(99, input_io.EVIOCGRAB, 1)
+            m_drain.assert_called_once_with(99)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
