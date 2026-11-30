@@ -3,37 +3,47 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>autoswitch — Never switch your keyboard language again</title>
+    <title>autoswitch: Never switch your keyboard language again</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="canonical" href="https://autoswitch.uriv.me/" />
+    <meta name="theme-color" content="#ffffff" />
     <meta
       name="description"
-      content="Automatic keyboard layout switcher (English ↔ Hebrew) for Linux, macOS, and Windows — live mid-word switching, Hebrew keyboard shortcuts, minimal single-char typo fixes, and taskbar controls."
+      content="Local English and Hebrew keyboard layout switcher for Linux, macOS, and Windows. Switches mid-word in 0.5ms, fixes Ctrl shortcuts in Hebrew, cleans up small typos, and runs offline."
     />
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://autoswitch.uriv.me" />
+    <meta property="og:url" content="https://autoswitch.uriv.me/" />
     <meta property="og:site_name" content="autoswitch" />
     <meta
       property="og:title"
-      content="autoswitch — Never switch your keyboard language again"
+      content="autoswitch: Never switch your keyboard language again"
     />
     <meta
       property="og:description"
-      content="Detects wrong-layout typing with a 0.5ms local neural model, deletes, switches, and retypes. Works mid-sentence. Open source for Linux, macOS &amp; Windows."
+      content="Type in English or Hebrew without touching your layout key. Detects wrong-layout typing mid-word in 0.5ms locally, fixes Hebrew Ctrl shortcuts, and handles bilingual sentences. Open source for Linux, macOS, and Windows."
     />
-    <meta property="og:image" content="https://autoswitch.uriv.me/og.png" />
+    <meta property="og:image" content="https://autoswitch.uriv.me/og.png?v=2" />
+    <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="autoswitch — Never switch your keyboard language again." />
+    <meta
+      property="og:image:alt"
+      content="autoswitch: Never switch your keyboard language again. Turns akuo into שלום, יקךךם into hello, and Ctrl+ב into Ctrl+c locally in 0.5ms."
+    />
     <meta name="twitter:card" content="summary_large_image" />
     <meta
       name="twitter:title"
-      content="autoswitch — Never switch your keyboard language again"
+      content="autoswitch: Never switch your keyboard language again"
     />
     <meta
       name="twitter:description"
-      content="Detects wrong-layout typing with a 0.5ms local neural model, deletes, switches, and retypes. Works mid-sentence. Open source for Linux, macOS &amp; Windows."
+      content="Type in English or Hebrew without touching your layout key. Detects wrong-layout typing mid-word in 0.5ms locally, fixes Hebrew Ctrl shortcuts, and handles bilingual sentences. Open source for Linux, macOS, and Windows."
     />
-    <meta name="twitter:image" content="https://autoswitch.uriv.me/og.png" />
+    <meta name="twitter:image" content="https://autoswitch.uriv.me/og.png?v=2" />
+    <meta
+      name="twitter:image:alt"
+      content="autoswitch: Never switch your keyboard language again. Turns akuo into שלום, יקךךם into hello, and Ctrl+ב into Ctrl+c locally in 0.5ms."
+    />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -491,7 +501,7 @@
         <section class="hero">
           <h1>Never switch your keyboard language again.</h1>
           <p class="sub">
-            Type in any language — if you're on the wrong layout, autoswitch detects it in 0.5ms with a local neural model, deletes the word, switches your layout, and retypes it. Works mid-sentence too.
+            Type in English or Hebrew without touching your layout key. When you're on the wrong layout, autoswitch catches it mid-word in 0.5ms locally, switches layouts, and replays what you meant. Works mid-sentence and fixes Hebrew Ctrl shortcuts too.
           </p>
           <div class="actions">
             <a
@@ -600,7 +610,7 @@
       const INSTALL_COMMANDS = {
         linux: {
           cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch && ./install.sh",
-          note: "Ubuntu / GNOME Wayland (evdev + uinput + IBus). Installs systemd user service and udev rule — no logout needed.",
+          note: "Ubuntu / GNOME Wayland (evdev + uinput + IBus). Installs systemd user service and udev rule, no logout needed.",
           uninstall: "cd autoswitch && ./uninstall.sh --purge",
         },
         mac: {
