@@ -580,8 +580,10 @@ class LanguageDetector:
             return None
         if word.lower() in self.ignore_words or core.lower() in self.ignore_words:
             return None
-        # Preserve intentional trailing elongations ('nooo', 'sooo', 'שלוםםם', 'חחחח')
-        if len(core) >= 3 and core[-1].lower() == core[-2].lower() == core[-3].lower():
+        # Preserve intentional 4+ trailing elongations ('noooo', 'soooo', 'חחחח');
+        # 3-char runs like 'nooo'/'שלוםםם' are naturally protected by Zipf (noo/שלוםם aren't high-freq),
+        # while genuine extra taps on double-letter endings ('guaranteee' -> 'guarantee', 'stufff' -> 'stuff') get fixed.
+        if len(core) >= 4 and core[-1].lower() == core[-2].lower() == core[-3].lower() == core[-4].lower():
             return None
 
         if layout == "us":
@@ -653,9 +655,15 @@ class LanguageDetector:
                 return None
             return best, best_z, dlm
 
+        has_triple = any(low[i] == low[i + 1] == low[i + 2] for i in range(len(low) - 2))
         min_z_rs = 4.6 if len(low) == 3 else 3.5
         min_z_over_rs = 3.2 if len(low) == 3 else 2.6
-        min_dlm_rs = 0.45 if cur_z > 0.0 else 0.15
+        # Scale mean-log-prob delta inversely with word length for OOV/triple-letter typos so
+        # long words like 'guaranteee' (len 10, Δlm=+0.11) aren't penalized for diluting a 1-char fix.
+        if cur_z == 0.0 or (has_triple and cur_z <= 1.6):
+            min_dlm_rs = max(0.08, 0.70 / len(low))
+        else:
+            min_dlm_rs = 0.45
 
         # Prefer repetition/swap first (highest precision), then omission
         kind = ""
