@@ -375,7 +375,7 @@ class TestDaemonEndToEnd(unittest.TestCase):
             daemon.process_events([ev])
         self.assertEqual(desktop.text, "שלום ")
 
-        # Backspace past start of empty word -> poisoned -> must NOT corrupt earlier text
+        # Backspace past start of empty word (single quick BS into unknown text) stays poisoned
         desktop2, daemon2 = self._make_daemon("us")
         desktop2.text = "keep "
         daemon2.process_events([
@@ -386,6 +386,37 @@ class TestDaemonEndToEnd(unittest.TestCase):
             daemon2.process_events([ev])
         self.assertEqual(desktop2.text, "keepakuo ")
         self.assertEqual(desktop2.layout, "us")
+
+        # Deleting a just-switched word via Backspace ('שזה ') and then typing 'if i type '
+        # must cleanly switch 'if' (first word!) with zero leftover 'ןכ'
+        desktop3, daemon3 = self._make_daemon("us")
+        self._type_word(desktop3, daemon3, "שזה", "il")
+        self.assertEqual(desktop3.text, "שזה ")
+        self.assertEqual(desktop3.layout, "il")
+        for _ in range(4):  # Delete ' ', 'ה', 'ז', 'ש'
+            daemon3.process_events([
+                desktop3.physical_event(KEY_BACKSPACE, 1),
+                desktop3.physical_event(KEY_BACKSPACE, 0),
+            ])
+        self.assertEqual(desktop3.text, "")
+        for w in ["if", "i", "type"]:
+            self._type_word(desktop3, daemon3, w, "us")
+        self.assertEqual(desktop3.text, "if i type ")
+        self.assertEqual(desktop3.layout, "us")
+
+        # Clearing an existing unknown field by pressing Backspace 5 times then typing 'if i type '
+        desktop4, daemon4 = self._make_daemon("il")
+        desktop4.text = "hello"
+        for _ in range(5):
+            daemon4.process_events([
+                desktop4.physical_event(KEY_BACKSPACE, 1),
+                desktop4.physical_event(KEY_BACKSPACE, 0),
+            ])
+        self.assertEqual(desktop4.text, "")
+        for w in ["if", "i", "type"]:
+            self._type_word(desktop4, daemon4, w, "us")
+        self.assertEqual(desktop4.text, "if i type ")
+        self.assertEqual(desktop4.layout, "us")
 
     def test_punctuation_triggers_exclamation_and_question(self) -> None:
         desktop, daemon = self._make_daemon("us")

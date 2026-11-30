@@ -91,6 +91,8 @@ class AutoSwitchDaemon:
         self._held_keys: Set[int] = set()
         self._word_buf: List[KeyStroke] = []
         self._buf_poisoned = False
+        self._poison_bs_count = 0
+        self._last_bs_time = 0.0
 
         # Right-Shift double-tap state
         self._rshift_down_at = 0.0
@@ -145,6 +147,7 @@ class AutoSwitchDaemon:
     def _clear_buffer(self, clear_history: bool = True) -> None:
         self._word_buf.clear()
         self._buf_poisoned = False
+        self._poison_bs_count = 0
         if clear_history:
             self._last_completed = None
             self._word_chain.clear()
@@ -499,7 +502,7 @@ class AutoSwitchDaemon:
                 timestamp=time.monotonic(),
             )
             self._last_auto = rec
-            self._last_completed = CompletedWord(
+            switched_completed = CompletedWord(
                 keys=replace_keys,
                 trigger=trigger,
                 layout=decision.to_layout,
@@ -507,6 +510,9 @@ class AutoSwitchDaemon:
                 timestamp=rec.timestamp,
                 back_correctable=False,
             )
+            self._last_completed = switched_completed
+            if trigger.code == KEY_SPACE:
+                self._word_chain.append(switched_completed)
             self._recent_switches.appendleft(
                 {
                     "time": time.strftime("%H:%M:%S"),
@@ -619,9 +625,21 @@ class AutoSwitchDaemon:
             self._last_completed = None
             if self._word_buf:
                 self._word_buf.pop()
+            elif self._word_chain:
+                # Backspace deleted the trailing Space of the previous word; restore it
+                prev = self._word_chain.pop()
+                # Keep only the final word segment after any internal Space
+                last_space = -1
+                for idx, ks in enumerate(prev.keys):
+                    if ks.code == KEY_SPACE:
+                        last_space = idx
+                self._word_buf = list(prev.keys[last_space + 1 :])
+                self._buf_poisoned = False
+                self._poison_bs_count = 0
             else:
                 self._buf_poisoned = True
-                self._word_chain.clear()
+                self._poison_bs_count += 2 if val == 2 else 1
+                self._last_bs_time = time.monotonic()
             return
 
         shift = bool(self._held_shift)
@@ -635,6 +653,15 @@ class AutoSwitchDaemon:
 
         if code in PRINTABLE_KEYS:
             self._last_auto = None
+            if self._buf_poisoned and not self._word_buf:
+                # If the user cleared text via repeated/held Backspace or paused after
+                # backspacing before starting a new sentence, treat this as a fresh word.
+                if (
+                    self._poison_bs_count >= 4
+                    or (time.monotonic() - self._last_bs_time) >= 0.45
+                ):
+                    self._buf_poisoned = False
+                    self._poison_bs_count = 0
             if not self._buf_poisoned:
                 if len(self._word_buf) < 48:
                     self._word_buf.append(KeyStroke(code, shift))
