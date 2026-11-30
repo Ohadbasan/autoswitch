@@ -304,6 +304,38 @@ class TestDetector(unittest.TestCase):
             res = self.det.suggest_minor_typo(keys, lay)
             self.assertIsNone(res, f"False positive typo fix on {word!r} [{lay}]: {res}")
 
+    def test_slash_commands_typed_in_hebrew_switch_to_us(self) -> None:
+        """Slash commands typed while stuck in Hebrew (e.g. `.מק'` -> `/new`, `.יקךפ` -> `/help`)
+        must switch cleanly both on word boundary and live mid-word, while keeping `.שלום`, `...שלום`,
+        and Unix paths in US (`/etc`, `/usr`, `/new`) untouched."""
+        for cmd in ["/new", "/help", "/clear", "/exit", "/quit", "/compact", "/status", "/model", "/init", "/diff", "/fix", "/commit", "/reset"]:
+            keys = string_to_keystrokes(cmd, "us")
+            res = self.det.detect(keys, "il", ["us", "il"])
+            self.assertIsNotNone(res, f"Expected slash command switch for {cmd!r}")
+            self.assertEqual(res.to_layout, "us")
+            self.assertEqual(res.to_text, cmd)
+
+        # Live mid-word detection before Space/Enter (e.g. `.מק'` -> `/new`)
+        new_keys = string_to_keystrokes("/new", "us")
+        pref = self.det.detect_prefix(new_keys, "il", ["us", "il"])
+        self.assertIsNotNone(pref)
+        self.assertEqual(pref.to_layout, "us")
+        self.assertEqual(pref.to_text, "/new")
+
+        # Safety: accidental leading '.' before real Hebrew words or ellipsis must NOT switch
+        slash_key = string_to_keystrokes("/", "us")
+        for hw in ["שלום", "תודה", "לגמרי", "אחלה", "שניר"]:
+            keys = slash_key + string_to_keystrokes(hw, "il")
+            self.assertIsNone(self.det.detect(keys, "il", ["us", "il"]), f"False positive on .{hw}")
+            self.assertIsNone(self.det.detect_prefix(keys, "il", ["us", "il"]), f"Mid-word FP on .{hw}")
+        ellipsis_keys = slash_key * 3 + string_to_keystrokes("שלום", "il")
+        self.assertIsNone(self.det.detect(ellipsis_keys, "il", ["us", "il"]))
+
+        # Safety: slash commands and Unix paths typed in US must NEVER switch to Hebrew
+        for path in ["/new", "/etc", "/usr", "/var", "/bin", "/tmp", "/home"]:
+            keys = string_to_keystrokes(path, "us")
+            self.assertIsNone(self.det.detect(keys, "us", ["us", "il"]), f"False positive on US {path}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

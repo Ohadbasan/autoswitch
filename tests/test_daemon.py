@@ -979,6 +979,30 @@ class TestDaemonPassthrough(unittest.TestCase):
         daemon3.process_events(evs3)
         self.assertEqual(desktop3.text, "שלום 'hello world' users' ")
 
+    def test_slash_command_in_hebrew_switches_live_and_on_enter(self) -> None:
+        """Typing `/new` while stuck in Hebrew (`.מק'`) must switch live mid-word to `/new`
+        before Enter, and also work right after Hebrew context."""
+        desktop, daemon = self._make_daemon("il")
+        evs = _tap_keystrokes(desktop, string_to_keystrokes("/new", "us"), trailing_space=False)
+        daemon.process_events(evs)
+        self.assertEqual(desktop.text, "/new")
+        self.assertEqual(desktop.layout, "us")
+
+        # Pressing Enter submits `/new\n` cleanly
+        daemon.process_events([
+            desktop.physical_event(KEY_ENTER, 1),
+            desktop.physical_event(KEY_ENTER, 0),
+        ])
+        self.assertEqual(desktop.text, "/new\n")
+
+        # Also works mid-sentence right after Hebrew words
+        desktop2, daemon2 = self._make_daemon("il")
+        evs2 = _tap_keystrokes(desktop2, string_to_keystrokes("תריץ", "il"), trailing_space=True)
+        evs2 += _tap_keystrokes(desktop2, string_to_keystrokes("/help", "us"), trailing_space=True)
+        daemon2.process_events(evs2)
+        self.assertEqual(desktop2.text, "תריץ /help ")
+        self.assertEqual(desktop2.layout, "us")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

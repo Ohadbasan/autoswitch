@@ -220,9 +220,14 @@ class LanguageDetector:
         if not current_text:
             return None
 
-        # Peel a single layout-invariant leading sigil ('@' for mentions, '#' for hashtags)
-        # so the neural LM & wordfreq score the body cleanly without '<UNK>' distortion.
+        # Peel a single leading prefix before scoring so the neural LM & wordfreq evaluate the
+        # actual word cleanly without '<UNK>' distortion:
+        # 1. Layout-invariant sigils ('@' for mentions, '#' for hashtags) in any layout.
+        # 2. Leading '.' from physical KEY_SLASH in Hebrew (which is '/' in US) for slash commands
+        #    typed while stuck in Hebrew (e.g. ".מק'" -> "/new", ".יקךפ" -> "/help", ".בךקשר" -> "/clear").
+        peeled_prefix = False
         sigil = ""
+        slash_prefix = False
         eval_keys = keys
         eval_current_text = current_text
         if len(keys) >= 4 and current_text[0] in LEADING_SIGILS:
@@ -232,9 +237,22 @@ class LanguageDetector:
                 for l in available_layouts
                 if l in self._lms
             ):
+                peeled_prefix = True
                 sigil = first_char
                 eval_keys = keys[1:]
                 eval_current_text = current_text[1:]
+        elif (
+            current_layout == "il"
+            and len(keys) >= 3
+            and current_text[0] == "."
+            and keys[1] != keys[0]
+            and "us" in available_layouts
+            and render_keystrokes(keys[:1], "us") == "/"
+        ):
+            peeled_prefix = True
+            slash_prefix = True
+            eval_keys = keys[1:]
+            eval_current_text = current_text[1:]
 
         # Structural non-prose filters (digits, code operators, internal @/#, flags, camelCase, ignored)
         if any(c in NON_PROSE_CHARS for c in eval_current_text):
@@ -262,6 +280,8 @@ class LanguageDetector:
         for layout, cand in scores.items():
             if layout == current_layout:
                 continue
+            if slash_prefix and render_keystrokes(keys[:1], layout) != "/":
+                continue
             if cand.text == eval_current_text:
                 continue
             tgt_core = _strip_outer_punct(cand.text, layout)
@@ -280,7 +300,7 @@ class LanguageDetector:
             # sentence-continuity prior). For sigil-prefixed handles/tags (@mention, #tag) that
             # are completely unattested in the current layout (cur_zipf == 0), don't penalize for
             # the preceding sentence's grammar since mentions/tags freely cross languages.
-            effective_ctx = 0 if (sigil and cur_score.zipf == 0.0) else context_words
+            effective_ctx = 0 if (peeled_prefix and cur_score.zipf == 0.0) else context_words
             required_margin = self.switch_margin
             if len(tgt_core) == 2:
                 required_margin += 0.65
@@ -327,11 +347,12 @@ class LanguageDetector:
             f"lm:{cur_score.lm_score:.2f}->{best_target.lm_score:.2f}, "
             f"z:{cur_score.zipf:.1f}->{best_target.zipf:.1f})"
         )
+        prefix_out = render_keystrokes(keys[:1], best_target.layout) if peeled_prefix else ""
         return SwitchDecision(
             from_layout=current_layout,
             to_layout=best_target.layout,
             from_text=current_text,
-            to_text=sigil + best_target.text,
+            to_text=prefix_out + best_target.text,
             reason=reason,
             margin=best_margin,
         )
@@ -358,7 +379,8 @@ class LanguageDetector:
         if not current_text:
             return None
 
-        sigil = ""
+        peeled_prefix = False
+        slash_prefix = False
         eval_keys = keys
         eval_cur = current_text
         if len(keys) >= 5 and current_text[0] in LEADING_SIGILS:
@@ -368,10 +390,23 @@ class LanguageDetector:
                 for l in available_layouts
                 if l in self._lms
             ):
-                sigil = first_char
+                peeled_prefix = True
                 eval_keys = keys[1:]
                 eval_cur = current_text[1:]
-        if len(eval_keys) < 4:
+        elif (
+            current_layout == "il"
+            and len(keys) >= 4
+            and current_text[0] == "."
+            and keys[1] != keys[0]
+            and "us" in available_layouts
+            and render_keystrokes(keys[:1], "us") == "/"
+        ):
+            peeled_prefix = True
+            slash_prefix = True
+            eval_keys = keys[1:]
+            eval_cur = current_text[1:]
+        min_eval_len = 3 if slash_prefix else 4
+        if len(eval_keys) < min_eval_len:
             return None
 
         if any(c in NON_PROSE_CHARS for c in eval_cur) or eval_cur.startswith("-"):
@@ -406,6 +441,8 @@ class LanguageDetector:
         for layout in available_layouts:
             if layout == current_layout or layout not in self._lms:
                 continue
+            if slash_prefix and render_keystrokes(keys[:1], layout) != "/":
+                continue
             eval_tgt = render_keystrokes(eval_keys, layout)
             if not eval_tgt or eval_tgt == eval_cur:
                 continue
@@ -431,7 +468,7 @@ class LanguageDetector:
 
             lm_delta = lp_tgt - lp_cur
             total_delta = (lp_tgt + self.zipf_weight * tgt_z) - (lp_cur + self.zipf_weight * (cur_z or 0.0))
-            effective_ctx = 0 if sigil else context_words
+            effective_ctx = 0 if peeled_prefix else context_words
             ctx_bump = 0.65 if effective_ctx >= 1 else 0.0
 
             # Path A: pure neural prefix impossibility (fires mid-word even before target finishes)
@@ -459,11 +496,12 @@ class LanguageDetector:
             f"plm:{lp_cur:.2f}->{lp_tgt:.2f}, "
             f"z:{tgt_z:.1f})"
         )
+        prefix_out = render_keystrokes(keys[:1], tgt_layout) if peeled_prefix else ""
         return SwitchDecision(
             from_layout=current_layout,
             to_layout=tgt_layout,
             from_text=current_text,
-            to_text=sigil + eval_tgt,
+            to_text=prefix_out + eval_tgt,
             reason=reason,
             margin=total_delta,
         )
