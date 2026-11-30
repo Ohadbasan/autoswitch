@@ -392,10 +392,25 @@
       }
 
       .os-note {
-        padding: 0 1rem 0.85rem;
+        padding: 0 1rem 0.65rem;
         font-size: 0.75rem;
         color: #737373;
         line-height: 1.45;
+      }
+
+      .os-uninstall {
+        padding: 0.55rem 1rem 0.75rem;
+        border-top: 1px solid #f5f5f5;
+        font-size: 0.72rem;
+        color: #737373;
+        display: flex;
+        align-items: baseline;
+        gap: 0.45rem;
+        flex-wrap: wrap;
+      }
+
+      .os-uninstall code {
+        color: #404040;
       }
 
       footer.wrap {
@@ -493,6 +508,10 @@
           </div>
           <pre id="install-cmd" class="cmd-pre mono"></pre>
           <div id="install-note" class="os-note"></div>
+          <div class="os-uninstall">
+            <span>Uninstall:</span>
+            <code id="install-uninstall" class="mono"></code>
+          </div>
         </section>
       </main>
 
@@ -513,19 +532,23 @@
         linux: {
           cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch && ./install.sh",
           note: "Ubuntu / GNOME Wayland (evdev + uinput + IBus). Installs systemd user service and udev rule — no logout needed.",
+          uninstall: "cd autoswitch && ./uninstall.sh --purge",
         },
         mac: {
           cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch && ./install.sh\nautoswitch run",
           note: "Native CoreGraphics + Carbon TIS. Grant Accessibility permission to your terminal in System Settings.",
+          uninstall: "cd autoswitch && ./uninstall.sh --purge",
         },
         windows: {
           cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch\npip install numpy wordfreq\npython -m autoswitch run",
           note: "Native Win32 hook + SendInput + direct HKL layout switch. No admin privileges required.",
+          uninstall: "Stop with Ctrl+C and delete the autoswitch folder",
         },
       };
 
       const cmdEl = document.getElementById("install-cmd");
       const noteEl = document.getElementById("install-note");
+      const uninstallEl = document.getElementById("install-uninstall");
       const copyBtn = document.getElementById("copy-btn");
       const heroCopyBtn = document.getElementById("hero-copy-btn");
       const heroCopyLabel = document.getElementById("hero-copy-label");
@@ -549,6 +572,7 @@
         });
         cmdEl.textContent = INSTALL_COMMANDS[os].cmd;
         noteEl.textContent = INSTALL_COMMANDS[os].note;
+        uninstallEl.textContent = INSTALL_COMMANDS[os].uninstall;
         copyBtn.textContent = "Copy";
         heroCopyLabel.textContent = "Copy install";
       }

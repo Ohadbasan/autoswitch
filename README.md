@@ -73,6 +73,26 @@ pip install torch numpy wordfreq
 python3 -m autoswitch.train_model
 ```
 
+## Uninstall
+
+### Linux
+```bash
+cd autoswitch
+./uninstall.sh          # stops service, removes systemd unit, CLI wrapper, and udev rule
+./uninstall.sh --purge  # also removes ~/.config/autoswitch and .runtime-venv
+```
+Then optionally `rm -rf autoswitch` to remove the cloned repo.
+
+### macOS
+```bash
+cd autoswitch
+./uninstall.sh --purge
+```
+Optionally revoke Accessibility permission for your terminal in **System Settings → Privacy & Security → Accessibility**, and delete the cloned `autoswitch` folder.
+
+### Windows
+Stop `python -m autoswitch run` (`Ctrl+C`), optionally `pip uninstall numpy wordfreq`, and delete the cloned `autoswitch` folder (plus `%USERPROFILE%\.config\autoswitch` if present).
+
 ## Landing Page
 
 The minimal landing page at [autoswitch.uriv.me](https://autoswitch.uriv.me) lives in `site/` and deploys to Cloudflare Workers via `wrangler.jsonc`:
