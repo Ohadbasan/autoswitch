@@ -12,15 +12,20 @@ Never switch your keyboard language again.
   - Pre-trained PyTorch Character-level GRU Language Models (`models/char_lm_en.npz`, `models/char_lm_he.npz`, 668 KB total) running in pure NumPy at **~0.5ms/word**.
   - Combined with `wordfreq` real multi-corpus Zipf probabilities (Wikipedia, Reddit, Twitter, OpenSubtitles, News, Books, Web).
   - Naturally learns slang, capitalization, layout-specific punctuation (`,`↔`ת`, `.`↔`ץ`, `/`↔`.`, `'`↔`,`, `q`↔`/`, `w`↔`'`), Hebrew final-letter distributions, and typos/OOV names.
-- **Mid-sentence & multi-word prefix switching:**
-  - Seamlessly handles bilingual sentences like `אני עובד על github עכשיו` or `I love שלום today`.
-  - Automatically back-corrects ambiguous/short prefixes once the next word confirms the switch (e.g. `ן ךםםלד` → `i looks`, `cut bcsue` → `בוא נבדוק`, `דם ן איןמל` → `so i think`).
-- **Fast-typing & rollover safe:** Tracks intra-batch rollover keys and briefly holds `EVIOCGRAB` on Linux (~50ms) so fast typing never collides with Backspaces or layout switches.
+- **Live mid-word, bilingual & `@mention` switching:**
+  - Switches live mid-word before you even press Space (`כמובן`, `thanks`, `@grok`), intercepts `Enter` before chat apps send, and preserves Hebrew proclitic prefixes like `ש-worker` or `ב-github`.
+  - Seamlessly handles bilingual sentences like `אני עובד על github עכשיו` or `I love שלום today`, and back-corrects ambiguous/short prefixes once the next word confirms the switch (`fi kdnrh` → `כן לגמרי`, `דם ן איןמל` → `so i think`).
+- **Keyboard shortcuts in Hebrew:**
+  - On Linux pass-through mode, `Ctrl+c`, `Ctrl+v`, `Ctrl+x l` (chord shortcuts), `Ctrl+Shift+C`, and `Alt` shortcuts automatically switch to Latin *before* the app sees them — leaving `Super+*`, `AltGr+*`, and navigation/zoom shortcuts untouched.
+- **Minimal single-char typo fixes (opt-out):**
+  - Enabled by default (`minor_typo_correction: true`) and toggleable anytime from the taskbar or `autoswitch typos off`. Quietly fixes obvious single-char repetitions (`helllo` → `hello`, `שלוום` → `שלום`), adjacent swaps (`swtich` → `switch`, `תדוה` → `תודה`), and omissions (`uninstal` → `uninstall`, `לגמי` → `לגמרי`) without touching slang, code, or real words.
+- **Taskbar / menu bar icon & customizable keyboard toggle (all OSes):**
+  - Native zero-dependency tray icon on **Linux** (GNOME/KDE/Waybar StatusNotifierItem), **macOS** (menu bar `NSStatusBar`), and **Windows** (system tray) to pause/resume, opt out of typo fixes, pick a keyboard-only toggle key (Double-tap Right/Left Shift, Right/Left Ctrl, Right Alt, Scroll Lock, Pause, or Disabled), or quit cleanly.
+- **Fast-typing & rollover safe:** Single-stream `EVIOCGRAB → uinput` pass-through on Linux guarantees zero race conditions even at 200 WPM overlapping rollover.
 - **Cross-platform (Linux, macOS, Windows):**
-  - **Linux (GNOME Wayland):** Native `evdev` + `uinput` + live `IBus` (with USB/Bluetooth keyboard hotplugging).
+  - **Linux (GNOME Wayland):** Native `evdev` + `uinput` pass-through + live `IBus` (with USB/Bluetooth keyboard hotplugging).
   - **macOS:** Native `CoreGraphics` `CGEventTap` + Carbon `TIS` direct input-source switching (`ctypes`, zero extra deps).
   - **Windows:** Native Win32 `WH_KEYBOARD_LL` + `SendInput` + direct `WM_INPUTLANGCHANGEREQUEST` (`ctypes`, zero extra deps).
-- **Double-tap Right Shift:** Instantly toggles `autoswitch` on / off (pause / resume, with a brief desktop notification on Linux).
 
 ## Install
 
@@ -53,9 +58,11 @@ No administrator privileges required.
 ## CLI Commands
 
 ```bash
-autoswitch status             # Live daemon status, keyboards, and recent switches
+autoswitch status             # Live daemon status, toggle key, typo fixes, keyboards, recent switches
 autoswitch toggle             # Pause or resume auto-switching
-autoswitch ignore <word>      # Never auto-switch a specific word
+autoswitch typos off|on       # Opt out of (or re-enable) minor single-char typo fixes
+autoswitch hotkey list        # List keyboard-only toggle key options (or set e.g. `autoswitch hotkey double_lshift`)
+autoswitch ignore <word>      # Never auto-switch or typo-fix a specific word
 autoswitch test "akuo ,usv/"  # Dry-run test model scores offline
 autoswitch logs               # Follow systemd user service logs (Linux)
 autoswitch restart            # Restart systemd user service (Linux)

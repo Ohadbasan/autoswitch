@@ -30,8 +30,11 @@ from autoswitch.keycodes import (
     KEY_LEFTCTRL,
     KEY_LEFTMETA,
     KEY_LEFTSHIFT,
+    KEY_PAUSE,
     KEY_RIGHTALT,
+    KEY_RIGHTCTRL,
     KEY_RIGHTSHIFT,
+    KEY_SCROLLLOCK,
     KEY_SLASH,
     KEY_SPACE,
     KEY_X,
@@ -849,6 +852,89 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop.text, "כן לגמרי")
         self.assertEqual(desktop.layout, "il")
         self.assertEqual(desktop.switch_calls, 1)
+
+    def test_hebrew_proclitic_hyphen_keeps_prefix_for_english_word(self) -> None:
+        """'הדבר המוזר הוא ש-' + 'worker' (typed while still in Hebrew) + ' יכול '
+        must produce 'הדבר המוזר הוא ש-worker יכול ' (NOT 'a-worker'!)."""
+        desktop, daemon = self._make_daemon("il")
+        evs: List[RawKeyEvent] = []
+        for w in ["הדבר", "המוזר", "הוא"]:
+            evs.extend(_tap_keystrokes(desktop, string_to_keystrokes(w, "il"), trailing_space=True))
+        # Type 'ש-' in Hebrew, then 'worker ' (still physically in Hebrew), then 'יכול ' (in US)
+        evs.extend(_tap_keystrokes(desktop, string_to_keystrokes("ש-", "il"), trailing_space=False))
+        evs.extend(_tap_keystrokes(desktop, string_to_keystrokes("worker", "us"), trailing_space=True))
+        evs.extend(_tap_keystrokes(desktop, string_to_keystrokes("יכול", "il"), trailing_space=True))
+        daemon.process_events(evs)
+        self.assertEqual(desktop.text, "הדבר המוזר הוא ש-worker יכול ")
+        self.assertEqual(desktop.layout, "il")
+
+    def test_minor_typo_correction_and_opt_out(self) -> None:
+        """Default minor_typo_correction=True fixes 'swtich ', 'helllo ', 'uninstal ';
+        setting minor_typo_correction=False disables it completely."""
+        desktop, daemon = self._make_daemon("us")
+        for w in ["swtich", "helllo", "uninstal"]:
+            daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "switch hello uninstall ")
+        self.assertEqual(desktop.layout, "us")
+
+        # Opt out via controller method (same as taskbar menu)
+        daemon.set_minor_typo_correction(False)
+        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("swtich", "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "switch hello uninstall swtich ")
+
+    def test_customizable_keyboard_toggle_hotkeys(self) -> None:
+        """User can customize the keyboard-only toggle key (e.g. double Left Shift,
+        double Right Ctrl, Scroll Lock, Pause, or Disabled)."""
+        desktop, daemon = self._make_daemon("us")
+        daemon.set_toggle_hotkey("double_lshift")
+        # Right Shift no longer toggles
+        for _ in range(2):
+            daemon.process_events([
+                desktop.physical_event(KEY_RIGHTSHIFT, 1),
+                desktop.physical_event(KEY_RIGHTSHIFT, 0),
+            ])
+        self.assertTrue(daemon.enabled)
+        # Double-tap Left Shift toggles OFF
+        for _ in range(2):
+            daemon.process_events([
+                desktop.physical_event(KEY_LEFTSHIFT, 1),
+                desktop.physical_event(KEY_LEFTSHIFT, 0),
+            ])
+        self.assertFalse(daemon.enabled)
+
+        # Single-key Scroll Lock toggles back ON
+        daemon.set_toggle_hotkey("scrolllock")
+        daemon.process_events([
+            desktop.physical_event(KEY_SCROLLLOCK, 1),
+            desktop.physical_event(KEY_SCROLLLOCK, 0),
+        ])
+        self.assertTrue(daemon.enabled)
+
+        # Single-key Pause toggles OFF
+        daemon.set_toggle_hotkey("pause")
+        daemon.process_events([
+            desktop.physical_event(KEY_PAUSE, 1),
+            desktop.physical_event(KEY_PAUSE, 0),
+        ])
+        self.assertFalse(daemon.enabled)
+
+        # Double-tap Right Ctrl toggles back ON
+        daemon.set_toggle_hotkey("double_rctrl")
+        for _ in range(2):
+            daemon.process_events([
+                desktop.physical_event(KEY_RIGHTCTRL, 1),
+                desktop.physical_event(KEY_RIGHTCTRL, 0),
+            ])
+        self.assertTrue(daemon.enabled)
+
+        # Disabled ('none'): neither Shift nor Scroll Lock toggles
+        daemon.set_toggle_hotkey("none")
+        for _ in range(2):
+            daemon.process_events([
+                desktop.physical_event(KEY_RIGHTSHIFT, 1),
+                desktop.physical_event(KEY_RIGHTSHIFT, 0),
+            ])
+        self.assertTrue(daemon.enabled)
 
 
 if __name__ == "__main__":

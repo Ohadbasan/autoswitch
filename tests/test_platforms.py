@@ -66,6 +66,17 @@ class TestCrossPlatformMappings(unittest.TestCase):
         self.assertIsNone(parse_mac_input_source_id("com.apple.keylayout.Hebrew-QWERTY"))
         self.assertIsNone(parse_mac_input_source_id("com.apple.keylayout.Russian"))
 
+    def test_tray_icon_pixmap_rendering(self) -> None:
+        from autoswitch.tray import _render_icon_rgba, _rgba_to_argb_network
+
+        active = _render_icon_rgba(True, 24)
+        paused = _render_icon_rgba(False, 24)
+        self.assertEqual(len(active), 24 * 24 * 4)
+        self.assertEqual(len(paused), 24 * 24 * 4)
+        self.assertNotEqual(active, paused)
+        argb = _rgba_to_argb_network(active)
+        self.assertEqual(len(argb), 24 * 24 * 4)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -71,6 +71,7 @@ from .keycodes import (
     KEY_P,
     KEY_PAGEDOWN,
     KEY_PAGEUP,
+    KEY_PAUSE,
     KEY_Q,
     KEY_R,
     KEY_RIGHT,
@@ -80,6 +81,7 @@ from .keycodes import (
     KEY_RIGHTMETA,
     KEY_RIGHTSHIFT,
     KEY_S,
+    KEY_SCROLLLOCK,
     KEY_SEMICOLON,
     KEY_SLASH,
     KEY_SPACE,
@@ -126,6 +128,8 @@ EVDEV_TO_VK: Dict[int, int] = {
     KEY_LEFTALT: 0xA4,     # VK_LMENU
     KEY_SPACE: 0x20,       # VK_SPACE
     KEY_CAPSLOCK: 0x14,    # VK_CAPITAL
+    KEY_SCROLLLOCK: 0x91,  # VK_SCROLL
+    KEY_PAUSE: 0x13,       # VK_PAUSE
     KEY_RIGHTCTRL: 0xA3,   # VK_RCONTROL
     KEY_RIGHTALT: 0xA5,    # VK_RMENU
     KEY_HOME: 0x24,

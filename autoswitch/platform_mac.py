@@ -75,6 +75,7 @@ from .keycodes import (
     KEY_P,
     KEY_PAGEDOWN,
     KEY_PAGEUP,
+    KEY_PAUSE,
     KEY_Q,
     KEY_R,
     KEY_RIGHT,
@@ -84,6 +85,7 @@ from .keycodes import (
     KEY_RIGHTMETA,
     KEY_RIGHTSHIFT,
     KEY_S,
+    KEY_SCROLLLOCK,
     KEY_SEMICOLON,
     KEY_SLASH,
     KEY_SPACE,
@@ -121,6 +123,7 @@ EVDEV_TO_MAC: Dict[int, int] = {
     KEY_HOME: 0x73, KEY_PAGEUP: 0x74, KEY_DELETE: 0x75,
     KEY_END: 0x77, KEY_PAGEDOWN: 0x79,
     KEY_LEFT: 0x7B, KEY_RIGHT: 0x7C, KEY_DOWN: 0x7D, KEY_UP: 0x7E,
+    KEY_SCROLLLOCK: 0x6B, KEY_PAUSE: 0x71,  # macOS F14 / F15 (standard PC ScrollLock / Pause)
 }
 
 MAC_TO_EVDEV: Dict[int, int] = {mac: ev for ev, mac in EVDEV_TO_MAC.items()}

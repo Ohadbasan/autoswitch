@@ -10,7 +10,14 @@ import subprocess
 import sys
 from typing import Optional
 
-from .config import Config, add_ignore_word, config_dir, control_socket_path
+from .config import (
+    TOGGLE_HOTKEY_OPTIONS,
+    Config,
+    add_ignore_word,
+    config_dir,
+    control_socket_path,
+    toggle_hotkey_label,
+)
 from .detector import LanguageDetector
 from .keycodes import string_to_keystrokes
 
@@ -37,6 +44,10 @@ def _send_ipc(cmd: str) -> Optional[dict]:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     cfg = Config.load()
+    if getattr(args, "no_typos", False):
+        cfg.minor_typo_correction = False
+    if getattr(args, "no_tray", False):
+        cfg.tray_enabled = False
     verbose = args.verbose or cfg.verbose
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
@@ -86,9 +97,13 @@ def _cmd_status(_args: argparse.Namespace) -> int:
         print("Start with: autoswitch start   (or run in foreground: autoswitch run -v)")
         return 1
     state = "ACTIVE" if resp["enabled"] else "PAUSED"
+    typos = "ON" if resp.get("minor_typo_correction", True) else "OFF"
+    hotkey = toggle_hotkey_label(str(resp.get("toggle_hotkey", "double_rshift")))
     print(f"Status:       {state} (pid {resp['pid']}, uptime {resp['uptime_s']}s)")
     print(f"Layout:       {resp['current_layout']} (sources: {', '.join(resp['gnome_sources'])})")
     print(f"Switch key:   {resp['switch_method']}")
+    print(f"Toggle key:   {hotkey}")
+    print(f"Typo fixes:   {typos}")
     print(f"Model:        {resp.get('model', 'unknown')}")
     print(f"Keyboards:    {', '.join(resp['keyboards']) or 'none'}")
     print(f"Switches:     {resp['switch_count']}")
@@ -109,6 +124,32 @@ def _cmd_ipc(cmd: str) -> int:
         return 1
     state = "ACTIVE" if resp["enabled"] else "PAUSED"
     print(f"autoswitch: {state}")
+    return 0
+
+
+def _cmd_typos(args: argparse.Namespace) -> int:
+    enabled = args.state == "on"
+    cfg = Config.load()
+    cfg.minor_typo_correction = enabled
+    cfg.save()
+    _send_ipc(f"typos {args.state}")
+    print(f"Minor typo fixes: {'ON' if enabled else 'OFF'}")
+    return 0
+
+
+def _cmd_hotkey(args: argparse.Namespace) -> int:
+    if args.hotkey == "list":
+        cfg = Config.load()
+        for hk_id, label in TOGGLE_HOTKEY_OPTIONS:
+            mark = "*" if hk_id == cfg.toggle_hotkey else " "
+            print(f"  {mark} {hk_id:15s} {label}")
+        return 0
+    cfg = Config.load()
+    cfg.toggle_hotkey = args.hotkey
+    cfg.manual_hotkey_enabled = args.hotkey != "none"
+    cfg.save()
+    _send_ipc(f"hotkey {args.hotkey}")
+    print(f"Toggle key set to: {toggle_hotkey_label(args.hotkey)} ({args.hotkey})")
     return 0
 
 
@@ -147,6 +188,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     p_run = sub.add_parser("run", help="Run the daemon in the foreground")
     p_run.add_argument("-v", "--verbose", action="store_true", help="Verbose debug logging")
+    p_run.add_argument("--no-typos", action="store_true", help="Disable minor single-char typo fixes")
+    p_run.add_argument("--no-tray", action="store_true", help="Run without taskbar / menu bar icon")
 
     p_test = sub.add_parser("test", help="Dry-run test the language detector on words")
     p_test.add_argument("text", help="Text to test (quote multiple words)")
@@ -157,6 +200,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     sub.add_parser("pause", help="Pause auto-switching")
     sub.add_parser("resume", help="Resume auto-switching")
     sub.add_parser("reload", help="Reload config and custom word lists")
+
+    p_typos = sub.add_parser("typos", help="Enable or disable minor single-char typo fixes (opt-out)")
+    p_typos.add_argument("state", choices=["on", "off"], help="Turn minor typo fixes on or off")
+
+    hotkey_choices = [k for k, _ in TOGGLE_HOTKEY_OPTIONS] + ["list"]
+    p_hk = sub.add_parser("hotkey", help="Customize the keyboard-only toggle key")
+    p_hk.add_argument("hotkey", choices=hotkey_choices, help="Keyboard toggle key ID (or 'list')")
 
     p_ign = sub.add_parser("ignore", help="Never auto-switch the given word(s)")
     p_ign.add_argument("words", nargs="+", help="Word(s) to ignore")
@@ -176,6 +226,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         return _cmd_status(args)
     if cmd in ("toggle", "pause", "resume", "reload"):
         return _cmd_ipc(cmd)
+    if cmd == "typos":
+        return _cmd_typos(args)
+    if cmd == "hotkey":
+        return _cmd_hotkey(args)
     if cmd == "ignore":
         return _cmd_ignore(args)
     if cmd in ("start", "stop", "restart", "logs"):

@@ -10,13 +10,19 @@ from typing import Dict, List, Optional, Set, Tuple
 import wordfreq
 
 from .config import load_ignore_words
-from .keycodes import KeyStroke, render_keystrokes
+from .keycodes import KeyStroke, render_keystrokes, string_to_keystrokes
 from .neural_lm import NeuralCharLM
 
 # Map XKB layout codes to ISO 639-1 language codes used by models & wordfreq
 LAYOUT_TO_LANG: Dict[str, str] = {
     "us": "en",
     "il": "he",
+}
+
+# Script alphabets used for single-char omission typo recovery
+LANG_ALPHABET: Dict[str, str] = {
+    "en": "abcdefghijklmnopqrstuvwxyz",
+    "he": "אבגדהוזחטיכךלמםנןסעפףצץקרשת",
 }
 
 # Characters that unequivocally mark code, numbers, URLs, emails, or shell syntax
@@ -51,6 +57,16 @@ class SwitchDecision:
     to_text: str
     reason: str
     margin: float = 0.0
+
+
+@dataclass(frozen=True)
+class TypoDecision:
+    layout: str
+    from_text: str
+    to_text: str
+    keys: List[KeyStroke]
+    kind: str  # "repeat", "swap", or "omit"
+    reason: str
 
 
 def _strip_outer_punct(text: str, layout: str) -> str:
@@ -490,4 +506,161 @@ class LanguageDetector:
             tgt_sc.zipf >= 3.5
             and tgt_sc.lm_score >= -3.4
             and (tgt_sc.total - cur_sc.total) >= -1.2
+        )
+
+    def suggest_minor_typo(
+        self,
+        keys: List[KeyStroke],
+        layout: str,
+    ) -> Optional[TypoDecision]:
+        """Minimal, high-precision single-char typo correction within the current layout:
+        1) single-char repetition (e.g. 'thhe' -> 'the', 'helllo' -> 'hello', 'שלוום' -> 'שלום')
+        2) single adjacent-char transposition (e.g. 'teh' -> 'the', 'swtich' -> 'switch', 'תדוה' -> 'תודה')
+        3) single-char omission (e.g. 'uninstal' -> 'uninstall', 'diferent' -> 'different', 'לגמי' -> 'לגמרי')
+
+        Very conservative by design (~0.00% false positives on real words, slang, names & code)."""
+        if layout not in self._lms or layout not in LAYOUT_TO_LANG:
+            return None
+        if len(keys) < 3 or len(keys) > 28:
+            return None
+
+        word = render_keystrokes(keys, layout)
+        if not word:
+            return None
+        if any(c in NON_PROSE_CHARS for c in word) or word.startswith("-"):
+            return None
+        if layout == "us" and (_is_camel_case(word) or word.isupper()):
+            return None
+
+        lang = LAYOUT_TO_LANG[layout]
+        core = _strip_outer_punct(word, layout)
+        if len(core) < 3 or not _is_clean_script_token(core, lang):
+            return None
+        if any(c in "-'\"" for c in core):
+            return None
+        if word.lower() in self.ignore_words or core.lower() in self.ignore_words:
+            return None
+        # Preserve intentional trailing elongations ('nooo', 'sooo', 'שלוםםם', 'חחחח')
+        if len(core) >= 3 and core[-1].lower() == core[-2].lower() == core[-3].lower():
+            return None
+
+        if layout == "us":
+            is_title = core[0].isupper() and core[1:].islower()
+            if not (core.islower() or is_title):
+                return None
+            low = core.lower()
+        else:
+            is_title = False
+            low = core
+
+        cur_z = float(wordfreq.zipf_frequency(low, lang))
+        # Never touch real words (even informal slang like 'oof'=3.15, 'thee'=4.3, 'form'=5.4)
+        if cur_z >= 3.05:
+            return None
+
+        # Candidate set 1: single-char repetition (dedup) & adjacent-char swap
+        cands_rep: Set[str] = set()
+        cands_swap: Set[str] = set()
+        for i in range(len(low) - 1):
+            if low[i] == low[i + 1]:
+                cands_rep.add(low[:i] + low[i + 1 :])
+            else:
+                cands_swap.add(low[:i] + low[i + 1] + low[i] + low[i + 2 :])
+        cands_rep.discard(low)
+        cands_swap.discard(low)
+
+        # Candidate set 2: single-char omission (insert 1 letter, only for len >= 4 & rare/unattested)
+        cands_omit: Set[str] = set()
+        alpha = LANG_ALPHABET.get(lang, "")
+        if len(low) >= 4 and cur_z <= 2.2 and alpha:
+            for i in range(len(low) + 1):
+                pre, suf = low[:i], low[i:]
+                for ch in alpha:
+                    cands_omit.add(pre + ch + suf)
+            cands_omit.discard(low)
+
+        lm = self._lms[layout]
+        cur_lm: Optional[float] = None
+
+        def _pick(
+            cands: Set[str],
+            min_z: float,
+            min_gap: float,
+            min_z_over_cur: float,
+            min_dlm: float,
+        ) -> Optional[Tuple[str, float, float]]:
+            nonlocal cur_lm
+            if not cands:
+                return None
+            scored: List[Tuple[float, str]] = []
+            for c in cands:
+                z = float(wordfreq.zipf_frequency(c, lang))
+                if z >= min_z:
+                    scored.append((z, c))
+            if not scored:
+                return None
+            scored.sort(reverse=True)
+            best_z, best = scored[0]
+            if len(scored) >= 2 and (best_z - scored[1][0]) < min_gap:
+                return None
+            if cur_z > 0.0 and (best_z - cur_z) < min_z_over_cur:
+                return None
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            best_lm = lm.mean_log_prob(best)
+            dlm = best_lm - cur_lm
+            if dlm < min_dlm:
+                return None
+            return best, best_z, dlm
+
+        min_z_rs = 4.6 if len(low) == 3 else 3.5
+        min_z_over_rs = 3.2 if len(low) == 3 else 2.6
+        min_dlm_rs = 0.45 if cur_z > 0.0 else 0.15
+
+        # Prefer repetition/swap first (highest precision), then omission
+        kind = ""
+        picked = _pick(cands_rep | cands_swap, min_z_rs, 1.0, min_z_over_rs, min_dlm_rs)
+        if picked is not None:
+            kind = "repeat" if picked[0] in cands_rep else "swap"
+        elif cands_omit:
+            if len(low) >= 7 and cur_z == 0.0:
+                min_z_omit = 2.9
+            elif len(low) == 4:
+                min_z_omit = 4.5
+            elif len(low) == 5:
+                min_z_omit = 3.8
+            else:
+                min_z_omit = 3.5
+            picked = _pick(
+                cands_omit,
+                min_z=min_z_omit,
+                min_gap=1.3,
+                min_z_over_cur=2.8,
+                min_dlm=(0.45 if cur_z > 0.0 else 0.18),
+            )
+            if picked is not None:
+                kind = "omit"
+
+        if picked is None:
+            return None
+
+        best, best_z, dlm = picked
+        fixed_core = (best[0].upper() + best[1:]) if is_title else best
+        idx = word.find(core)
+        fixed_word = word[:idx] + fixed_core + word[idx + len(core) :]
+        if fixed_word == word:
+            return None
+
+        fixed_keys = string_to_keystrokes(fixed_word, layout)
+        if not fixed_keys:
+            return None
+
+        reason = f"typo:{kind}(z:{cur_z:.1f}->{best_z:.1f}, Δlm:{dlm:+.2f})"
+        return TypoDecision(
+            layout=layout,
+            from_text=word,
+            to_text=fixed_word,
+            keys=fixed_keys,
+            kind=kind,
+            reason=reason,
         )

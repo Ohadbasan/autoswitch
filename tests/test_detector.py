@@ -263,6 +263,47 @@ class TestDetector(unittest.TestCase):
                 d = self.det.detect_prefix(keys[:k], layout, ["us", "il"])
                 self.assertIsNone(d, f"Mid-word false positive on {safe!r} at char {k}: {d}")
 
+    def test_minor_typo_correction_rep_swap_omit_and_safety(self) -> None:
+        # Must fix clear single-char repetitions, adjacent swaps, and omissions
+        should_fix = [
+            ("teh", "us", "the"),
+            ("swtich", "us", "switch"),
+            ("swtiched", "us", "switched"),
+            ("hadnle", "us", "handle"),
+            ("isntructions", "us", "instructions"),
+            ("thhe", "us", "the"),
+            ("helllo", "us", "hello"),
+            ("woorld", "us", "world"),
+            ("uninstal", "us", "uninstall"),
+            ("diferent", "us", "different"),
+            ("desribe", "us", "describe"),
+            ("Teh", "us", "The"),
+            ("Swtich,", "us", "Switch,"),
+            ("שלוום", "il", "שלום"),
+            ("כמובבן", "il", "כמובן"),
+            ("תדוה", "il", "תודה"),
+            ("שלםו", "il", "שלום"),
+            ("לגמי", "il", "לגמרי"),
+        ]
+        for typo, lay, expected in should_fix:
+            keys = string_to_keystrokes(typo, lay)
+            res = self.det.suggest_minor_typo(keys, lay)
+            self.assertIsNotNone(res, f"Expected minor typo fix for {typo!r} [{lay}] -> {expected!r}")
+            self.assertEqual(res.to_text, expected)
+
+        # Must NEVER touch valid words, slang, elongations, tech tokens, names, or code
+        must_keep = [
+            ("nooo", "us"), ("sooo", "us"), ("oof", "us"), ("form", "us"), ("thee", "us"),
+            ("autoswitch", "us"), ("opencode", "us"), ("kubectl", "us"), ("uriva", "us"),
+            ("grok", "us"), ("plz", "us"), ("tbh", "us"), ("ctrl", "us"), ("HTTP", "us"),
+            ("myVar", "us"), ("foo", "us"), ("שלוםםם", "il"), ("חחחח", "il"), ("סבבה", "il"),
+            ("וואלה", "il"), ("אורי", "il"), ("לשום", "il"),
+        ]
+        for word, lay in must_keep:
+            keys = string_to_keystrokes(word, lay)
+            res = self.det.suggest_minor_typo(keys, lay)
+            self.assertIsNone(res, f"False positive typo fix on {word!r} [{lay}]: {res}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

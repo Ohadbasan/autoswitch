@@ -27,10 +27,31 @@ def control_socket_path() -> Path:
     return runtime_dir() / "autoswitch.sock"
 
 
+# Keyboard-only toggle hotkeys (shown in taskbar/tray menu and selectable via config/CLI)
+TOGGLE_HOTKEY_OPTIONS: list[tuple[str, str]] = [
+    ("double_rshift", "Double-tap Right Shift"),
+    ("double_lshift", "Double-tap Left Shift"),
+    ("double_rctrl", "Double-tap Right Ctrl"),
+    ("double_lctrl", "Double-tap Left Ctrl"),
+    ("double_ralt", "Double-tap Right Alt"),
+    ("scrolllock", "Scroll Lock"),
+    ("pause", "Pause / Break"),
+    ("none", "Disabled (Tray only)"),
+]
+VALID_TOGGLE_HOTKEYS = {k for k, _ in TOGGLE_HOTKEY_OPTIONS}
+
+
+def toggle_hotkey_label(hotkey_id: str) -> str:
+    for k, label in TOGGLE_HOTKEY_OPTIONS:
+        if k == hotkey_id:
+            return label
+    return hotkey_id
+
+
 @dataclass
 class Config:
     enabled: bool = True
-    # Layouts to auto-switch between (matched against GNOME xkb layout codes)
+    # Layouts to auto-switch between (matched against OS layout codes)
     layouts: list[str] = field(default_factory=lambda: ["us", "il"])
     # Minimum word length to auto-switch (2 is smart-gated; set to 3 to be even more conservative)
     min_word_length: int = 2
@@ -38,9 +59,15 @@ class Config:
     mid_word_switch: bool = True
     # Automatically switch to Latin ('us') before forwarding Ctrl/Alt letter shortcuts when in Hebrew
     switch_on_shortcut: bool = True
-    # Double-tap Right Shift within this window (ms) to toggle autoswitch on/off
+    # Opt-out: minimal single-char typo correction (repetition, adjacent swap, or omission)
+    minor_typo_correction: bool = True
+    # Customizable keyboard-only toggle hotkey (see TOGGLE_HOTKEY_OPTIONS)
+    toggle_hotkey: str = "double_rshift"
+    # Legacy flag kept for backwards compatibility with older config.json files
     manual_hotkey_enabled: bool = True
     manual_hotkey_window_ms: int = 380
+    # Show taskbar / menu bar icon (Linux SNI, macOS NSStatusBar, Windows tray)
+    tray_enabled: bool = True
     # Timing tuning (ms) for virtual keystroke injection
     key_delay_ms: float = 3.5
     pre_delete_settle_ms: float = 12.0
@@ -64,6 +91,10 @@ class Config:
         for k, v in data.items():
             if hasattr(cfg, k):
                 setattr(cfg, k, v)
+        if cfg.toggle_hotkey not in VALID_TOGGLE_HOTKEYS:
+            cfg.toggle_hotkey = "double_rshift"
+        if not cfg.manual_hotkey_enabled and "toggle_hotkey" not in data:
+            cfg.toggle_hotkey = "none"
         return cfg
 
     def save(self) -> None:
@@ -74,8 +105,11 @@ class Config:
             "min_word_length": self.min_word_length,
             "mid_word_switch": self.mid_word_switch,
             "switch_on_shortcut": self.switch_on_shortcut,
-            "manual_hotkey_enabled": self.manual_hotkey_enabled,
+            "minor_typo_correction": self.minor_typo_correction,
+            "toggle_hotkey": self.toggle_hotkey,
+            "manual_hotkey_enabled": self.toggle_hotkey != "none",
             "manual_hotkey_window_ms": self.manual_hotkey_window_ms,
+            "tray_enabled": self.tray_enabled,
             "key_delay_ms": self.key_delay_ms,
             "pre_delete_settle_ms": self.pre_delete_settle_ms,
             "switch_settle_ms": self.switch_settle_ms,

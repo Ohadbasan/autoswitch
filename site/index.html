@@ -7,7 +7,7 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta
       name="description"
-      content="Automatic keyboard layout switcher for Linux, macOS, and Windows. Detects wrong-layout typing with a 0.5ms local neural model, deletes, switches, and retypes."
+      content="Automatic keyboard layout switcher (English ↔ Hebrew) for Linux, macOS, and Windows — live mid-word switching, Hebrew keyboard shortcuts, minimal single-char typo fixes, and taskbar controls."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://autoswitch.uriv.me" />
@@ -413,6 +413,48 @@
         color: #404040;
       }
 
+      .features {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.75rem;
+      }
+
+      @media (max-width: 540px) {
+        .features {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .feat {
+        border: 1px solid #e5e5e5;
+        border-radius: 12px;
+        padding: 0.85rem 0.95rem;
+        background: #ffffff;
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+      }
+
+      .feat-title {
+        font-size: 0.82rem;
+        font-weight: 500;
+        color: #0a0a0a;
+        letter-spacing: -0.01em;
+      }
+
+      .feat-desc {
+        margin: 0;
+        font-size: 0.76rem;
+        line-height: 1.5;
+        color: #737373;
+      }
+
+      .feat-desc code {
+        color: #404040;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.72rem;
+      }
+
       footer.wrap {
         padding-bottom: 2rem;
         font-size: 0.75rem;
@@ -494,6 +536,33 @@
               <span id="trace-event" class="trace-event">CharGRU-LM · 100% local · 0.5ms</span>
               <span id="trace-badge" class="trace-pill" style="display: none"></span>
             </div>
+          </div>
+        </section>
+
+        <section class="features" aria-label="Highlights">
+          <div class="feat">
+            <div class="feat-title">Live mid-word &amp; bilingual</div>
+            <p class="feat-desc">
+              Switches mid-word before Space, fixes <code>Enter</code>-sent chat messages, handles <code>@mentions</code>, and keeps Hebrew prefixes like <code>ש-worker</code> intact.
+            </p>
+          </div>
+          <div class="feat">
+            <div class="feat-title">Keyboard shortcuts in Hebrew</div>
+            <p class="feat-desc">
+              <code>Ctrl+c</code>, <code>Ctrl+v</code>, <code>Ctrl+x l</code>, and <code>Alt</code> chords automatically switch to Latin before the app receives them.
+            </p>
+          </div>
+          <div class="feat">
+            <div class="feat-title">Minimal typo fixes (opt-out)</div>
+            <p class="feat-desc">
+              Quietly cleans up obvious single-char repetitions (<code>helllo</code>), swaps (<code>swtich</code>), and omissions (<code>uninstal</code>). Toggle off anytime.
+            </p>
+          </div>
+          <div class="feat">
+            <div class="feat-title">Taskbar &amp; customizable toggle</div>
+            <p class="feat-desc">
+              Lives in your Linux, macOS, or Windows taskbar to pause, toggle typo fixes, pick a keyboard-only toggle key, or quit cleanly.
+            </p>
           </div>
         </section>
 

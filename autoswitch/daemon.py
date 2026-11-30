@@ -14,12 +14,24 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Deque, List, Optional, Set, Tuple
 
-from .config import Config, control_socket_path
+from .config import (
+    VALID_TOGGLE_HOTKEYS,
+    Config,
+    control_socket_path,
+    toggle_hotkey_label,
+)
 from .detector import LanguageDetector
 from .input_io import RawKeyEvent
 from .keycodes import (
     KEY_BACKSPACE,
+    KEY_LEFTCTRL,
+    KEY_LEFTSHIFT,
+    KEY_MINUS,
+    KEY_PAUSE,
+    KEY_RIGHTALT,
+    KEY_RIGHTCTRL,
     KEY_RIGHTSHIFT,
+    KEY_SCROLLLOCK,
     KEY_SPACE,
     MOUSE_BUTTONS,
     NON_SHIFT_MODIFIERS,
@@ -35,8 +47,26 @@ from .keycodes import (
     render_keystrokes,
 )
 from .platform_factory import create_platform_backends
+from .tray import BaseTray, TrayController, create_tray
 
 log = logging.getLogger("autoswitch")
+
+# Closed grammatical class of Hebrew proclitic prefixes ('משה וכלב') that attach via '-'
+# to foreign/English words (e.g. 'ש-worker', 'ב-github', 'ה-backend', 'שה-server').
+_HEBREW_PROCLITIC_CHARS = frozenset("משהוכלב")
+
+# Keyboard-only toggle hotkey mappings
+_DOUBLE_TAP_HOTKEY_CODE = {
+    "double_rshift": KEY_RIGHTSHIFT,
+    "double_lshift": KEY_LEFTSHIFT,
+    "double_rctrl": KEY_RIGHTCTRL,
+    "double_lctrl": KEY_LEFTCTRL,
+    "double_ralt": KEY_RIGHTALT,
+}
+_SINGLE_KEY_HOTKEY_CODE = {
+    "scrolllock": KEY_SCROLLLOCK,
+    "pause": KEY_PAUSE,
+}
 
 
 @dataclass
@@ -102,10 +132,11 @@ class AutoSwitchDaemon:
         self._poison_bs_count = 0
         self._last_bs_time = 0.0
 
-        # Right-Shift double-tap toggle state
-        self._rshift_down_at = 0.0
-        self._rshift_clean = False
-        self._last_rshift_tap = 0.0
+        # Customizable keyboard toggle hotkey state
+        self._hk_down_at = 0.0
+        self._hk_clean = False
+        self._last_hk_tap = 0.0
+        self._tray: Optional[BaseTray] = None
 
         # History for Multi-word Back-correction / Context / Status
         self._last_completed: Optional[CompletedWord] = None
@@ -145,6 +176,12 @@ class AutoSwitchDaemon:
             self._ipc_sock = None
 
     def _cleanup(self) -> None:
+        if self._tray is not None:
+            try:
+                self._tray.stop()
+            except Exception:
+                pass
+            self._tray = None
         if self.vkbd is not None and hasattr(self.vkbd, "release_all_held"):
             try:
                 self.vkbd.release_all_held()
@@ -237,6 +274,59 @@ class AutoSwitchDaemon:
             time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
         self.vkbd.press(trigger.code)
         return switched
+
+    def _perform_typo_replace_passthrough(
+        self,
+        delete_count: int,
+        new_keys: List[KeyStroke],
+        trigger: KeyStroke,
+    ) -> bool:
+        """Pass-through minor typo replacement within the current layout (no layout switch)."""
+        if self.vkbd is None:
+            return False
+        released_held = self.vkbd.release_all_held() if hasattr(self.vkbd, "release_all_held") else []
+        held_shifts = [c for c in released_held if c in SHIFT_KEYS]
+        settle_s = max(0.0, min(self.config.pre_delete_settle_ms, 10.0) / 1000.0)
+        if settle_s > 0:
+            time.sleep(settle_s)
+        self.vkbd.send_backspaces(delete_count)
+        self.vkbd.replay_keystrokes(new_keys)
+        for sc in held_shifts:
+            self.vkbd.press(sc)
+        if held_shifts:
+            time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
+        self.vkbd.press(trigger.code)
+        return True
+
+    def _perform_typo_replace_passive(
+        self,
+        delete_count: int,
+        new_keys: List[KeyStroke],
+        trigger: Optional[KeyStroke],
+        pending_batch: Optional[Deque[RawKeyEvent]] = None,
+    ) -> Tuple[bool, List[KeyStroke]]:
+        """Passive-mode minor typo replacement within the current layout (macOS/Windows)."""
+        if self.vkbd is None:
+            return False, []
+        ok_to_proceed, rollover_keys, can_grab = self._collect_rollover_and_settle(
+            trigger, pending_batch
+        )
+        if not ok_to_proceed:
+            return False, []
+        if can_grab:
+            self.monitor.grab_keyboards()
+        try:
+            total_chars = delete_count + (1 if trigger is not None else 0) + len(rollover_keys)
+            self.vkbd.send_backspaces(total_chars)
+            replay = list(new_keys)
+            if trigger is not None:
+                replay.append(trigger)
+            replay.extend(rollover_keys)
+            self.vkbd.replay_keystrokes(replay)
+        finally:
+            if can_grab:
+                self.monitor.ungrab_keyboards()
+        return True, list(rollover_keys)
 
     def _perform_mid_word_replace_passthrough(
         self,
@@ -689,6 +779,57 @@ class AutoSwitchDaemon:
             keys, current_layout, available, context_words=context_words
         )
         if decision is None:
+            # Opt-out minimal single-char typo correction (repetition, adjacent swap, or omission)
+            if self.config.minor_typo_correction:
+                typo = self.detector.suggest_minor_typo(keys, current_layout)
+                if typo is not None:
+                    log.info(
+                        "Minor typo fix [%s] (%s): %r -> %r",
+                        current_layout,
+                        typo.reason,
+                        typo.from_text,
+                        typo.to_text,
+                    )
+                    if self._passthrough:
+                        ok_t = self._perform_typo_replace_passthrough(len(keys), typo.keys, trigger)
+                        trailing_t: List[KeyStroke] = []
+                    else:
+                        ok_t, trailing_t = self._perform_typo_replace_passive(
+                            len(keys), typo.keys, trigger, pending_batch=pending_batch
+                        )
+                    if trailing_t:
+                        for ks in trailing_t:
+                            if ks.code in PRINTABLE_KEYS and not is_universal_trigger(ks.code, ks.shift):
+                                self._word_buf.append(ks)
+                            else:
+                                self._word_buf.clear()
+                    if ok_t:
+                        self._switch_count += 1
+                        fixed_completed = CompletedWord(
+                            keys=typo.keys,
+                            trigger=trigger,
+                            layout=current_layout,
+                            text=typo.to_text,
+                            timestamp=now,
+                            back_correctable=False,
+                        )
+                        self._last_completed = fixed_completed
+                        if trigger.code == KEY_SPACE:
+                            self._word_chain.append(fixed_completed)
+                        else:
+                            self._word_chain.clear()
+                        self._recent_switches.appendleft(
+                            {
+                                "time": time.strftime("%H:%M:%S"),
+                                "from": current_layout,
+                                "to": current_layout,
+                                "from_text": typo.from_text,
+                                "to_text": typo.to_text,
+                                "reason": typo.reason,
+                            }
+                        )
+                    return
+
             log.debug("Keep [%s]: %r", current_layout, rendered)
             self._forward(trigger.code, 1)
             if completed.back_correctable:
@@ -827,19 +968,82 @@ class AutoSwitchDaemon:
             except OSError:
                 pass
 
-    def _toggle_enabled(self) -> None:
-        self.enabled = not self.enabled
+    def _refresh_tray(self) -> None:
+        if self._tray is not None:
+            self._tray.refresh()
+
+    def set_enabled(self, enabled: bool, source: str = "tray") -> None:
+        self.enabled = bool(enabled)
         self.config.enabled = self.enabled
         if self._owns_vkbd:
             self.config.save()
         self._clear_buffer(clear_history=True)
         state = "Active" if self.enabled else "Paused"
-        log.info("Auto-switching %s (double-tap Right Shift)", state.upper())
+        log.info("Auto-switching %s (%s)", state.upper(), source)
         self._notify(state)
+        self._refresh_tray()
+
+    def set_minor_typo_correction(self, enabled: bool) -> None:
+        self.config.minor_typo_correction = bool(enabled)
+        if self._owns_vkbd:
+            self.config.save()
+        log.info("Minor typo correction %s", "ENABLED" if enabled else "DISABLED")
+        self._refresh_tray()
+
+    def set_toggle_hotkey(self, hotkey_id: str) -> None:
+        if hotkey_id not in VALID_TOGGLE_HOTKEYS:
+            return
+        self.config.toggle_hotkey = hotkey_id
+        self.config.manual_hotkey_enabled = hotkey_id != "none"
+        self._hk_clean = False
+        self._last_hk_tap = 0.0
+        if self._owns_vkbd:
+            self.config.save()
+        log.info("Toggle hotkey set to %s (%s)", hotkey_id, toggle_hotkey_label(hotkey_id))
+        self._refresh_tray()
+
+    def request_quit(self) -> None:
+        log.info("Quit requested from taskbar/IPC")
+        self.running = False
+
+    def _toggle_enabled(self) -> None:
+        label = toggle_hotkey_label(self.config.toggle_hotkey)
+        self.set_enabled(not self.enabled, source=label)
 
     def _on_manual_hotkey(self) -> None:
-        """Double-tap Right Shift: toggle autoswitch ON / OFF."""
+        """Configured keyboard toggle hotkey: toggle autoswitch ON / OFF."""
         self._toggle_enabled()
+
+    def _track_double_tap_hotkey(self, code: int, val: int) -> None:
+        hk_code = _DOUBLE_TAP_HOTKEY_CODE.get(self.config.toggle_hotkey)
+        if hk_code is None:
+            self._hk_clean = False
+            return
+        if code != hk_code:
+            if val == 1:
+                self._hk_clean = False
+            return
+        all_held_mods = self._held_mods | self._held_shift
+        if val == 1:
+            if all_held_mods == {hk_code}:
+                self._hk_down_at = time.monotonic()
+                self._hk_clean = True
+            else:
+                self._hk_clean = False
+        elif val == 0:
+            if self._hk_clean and not all_held_mods:
+                now = time.monotonic()
+                tap_dur_ms = (now - self._hk_down_at) * 1000.0
+                if tap_dur_ms <= 260.0:
+                    if (now - self._last_hk_tap) * 1000.0 <= self.config.manual_hotkey_window_ms:
+                        self._last_hk_tap = 0.0
+                        self._hk_clean = False
+                        self._on_manual_hotkey()
+                    else:
+                        self._last_hk_tap = now
+                else:
+                    self._last_hk_tap = 0.0
+            self._hk_clean = False
 
     def _handle_event(
         self,
@@ -856,41 +1060,29 @@ class AutoSwitchDaemon:
                 self._clear_buffer(clear_history=True)
             return
 
-        # Shift keys: always forward, track double-tap Right Shift
+        # Shift keys: always forward, track customizable double-tap hotkey if configured
         if code in SHIFT_KEYS:
             self._forward(code, val)
-            if val == 1:
-                if code == KEY_RIGHTSHIFT and not self._held_mods:
-                    self._rshift_down_at = time.monotonic()
-                    self._rshift_clean = True
-                else:
-                    self._rshift_clean = False
-            elif val == 0:
-                if (
-                    code == KEY_RIGHTSHIFT
-                    and self.config.manual_hotkey_enabled
-                    and self._rshift_clean
-                    and not self._held_mods
-                ):
-                    now = time.monotonic()
-                    tap_dur_ms = (now - self._rshift_down_at) * 1000.0
-                    if tap_dur_ms <= 260.0:
-                        if (now - self._last_rshift_tap) * 1000.0 <= self.config.manual_hotkey_window_ms:
-                            self._last_rshift_tap = 0.0
-                            self._rshift_clean = False
-                            self._on_manual_hotkey()
-                        else:
-                            self._last_rshift_tap = now
-                    else:
-                        self._last_rshift_tap = 0.0
-                self._rshift_clean = False
+            self._track_double_tap_hotkey(code, val)
+            return
+
+        # Non-Shift modifiers (Ctrl, Alt, Super): always forward, track double-tap hotkey if configured
+        if code in NON_SHIFT_MODIFIERS:
+            self._forward(code, val)
+            self._track_double_tap_hotkey(code, val)
             return
 
         if val == 1:
-            self._rshift_clean = False
+            self._hk_clean = False
 
-        # Non-Shift modifiers (Ctrl, Alt, Super): always forward
-        if code in NON_SHIFT_MODIFIERS:
+        # Single-key toggle hotkeys (Scroll Lock, Pause / Break) when no modifiers are held
+        sk_code = _SINGLE_KEY_HOTKEY_CODE.get(self.config.toggle_hotkey)
+        if sk_code is not None and code == sk_code:
+            if val == 1 and not self._held_mods and not self._held_shift:
+                self._on_manual_hotkey()
+                return
+            if val == 0 and not self._held_mods and not self._held_shift:
+                return
             self._forward(code, val)
             return
 
@@ -962,6 +1154,27 @@ class AutoSwitchDaemon:
                 ):
                     self._buf_poisoned = False
                     self._poison_bs_count = 0
+
+            # Hebrew proclitic + '-' boundary (e.g. 'ש-worker', 'ב-github', 'ה-backend', 'שה-server'):
+            # Keep the Hebrew prefix untouched and start a fresh word right after '-' so the
+            # following foreign/English word can switch cleanly without converting 'ש-' into 'a-'.
+            if (
+                val == 1
+                and code == KEY_MINUS
+                and not shift
+                and not self._buf_poisoned
+                and 1 <= len(self._word_buf) <= 2
+            ):
+                cur_layout = self.layout_mgr.get_current_layout()
+                if cur_layout == "il":
+                    prefix_text = render_keystrokes(self._word_buf, "il")
+                    if prefix_text and all(ch in _HEBREW_PROCLITIC_CHARS for ch in prefix_text):
+                        self._forward(code, val)
+                        self._word_buf.clear()
+                        self._word_mid_switched = False
+                        self._word_chain.clear()
+                        return
+
             ks = KeyStroke(code, shift)
             if not self._buf_poisoned and len(self._word_buf) < 48:
                 if (
@@ -1005,39 +1218,44 @@ class AutoSwitchDaemon:
                 raw = conn.recv(4096).decode("utf-8", errors="replace").strip()
             except OSError:
                 return
-            cmd = raw.split()[0] if raw else "status"
-            resp = self._dispatch_ipc(cmd)
+            parts = raw.split()
+            cmd = parts[0] if parts else "status"
+            arg = parts[1] if len(parts) > 1 else ""
+            resp = self._dispatch_ipc(cmd, arg)
             try:
                 conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
             except OSError:
                 pass
 
-    def _dispatch_ipc(self, cmd: str) -> dict:
+    def _dispatch_ipc(self, cmd: str, arg: str = "") -> dict:
         if cmd == "toggle":
-            self.enabled = not self.enabled
-            self.config.enabled = self.enabled
-            self.config.save()
-            log.info("Auto-switching %s", "ENABLED" if self.enabled else "PAUSED")
+            self.set_enabled(not self.enabled, source="ipc")
         elif cmd == "pause":
-            self.enabled = False
-            self.config.enabled = False
-            self.config.save()
-            log.info("Auto-switching PAUSED")
+            self.set_enabled(False, source="ipc")
         elif cmd == "resume":
-            self.enabled = True
-            self.config.enabled = True
-            self.config.save()
-            log.info("Auto-switching ENABLED")
+            self.set_enabled(True, source="ipc")
+        elif cmd == "typos":
+            if arg in ("on", "1", "true"):
+                self.set_minor_typo_correction(True)
+            elif arg in ("off", "0", "false"):
+                self.set_minor_typo_correction(False)
+        elif cmd == "hotkey" and arg:
+            self.set_toggle_hotkey(arg)
+        elif cmd == "quit":
+            self.request_quit()
         elif cmd == "reload":
             self.config = Config.load()
             self.enabled = self.config.enabled
             self.detector.min_word_length = max(2, self.config.min_word_length)
             self.detector.reload_user_lists()
+            self._refresh_tray()
             log.info("Reloaded config and word lists")
 
         return {
-            "running": True,
+            "running": self.running,
             "enabled": self.enabled,
+            "minor_typo_correction": self.config.minor_typo_correction,
+            "toggle_hotkey": self.config.toggle_hotkey,
             "pid": os.getpid(),
             "uptime_s": int(time.time() - self._started_at),
             "current_layout": self.layout_mgr.get_current_layout(),
@@ -1052,6 +1270,27 @@ class AutoSwitchDaemon:
             "recent_switches": list(self._recent_switches),
         }
 
+    def _start_tray(self) -> None:
+        if not self._owns_vkbd or not self.config.tray_enabled:
+            return
+        ctrl = TrayController(
+            get_state=lambda: {
+                "enabled": self.enabled,
+                "minor_typo_correction": self.config.minor_typo_correction,
+                "toggle_hotkey": self.config.toggle_hotkey,
+                "layout": self.layout_mgr.get_current_layout(),
+                "switch_count": self._switch_count,
+            },
+            set_enabled=lambda v: self.set_enabled(v, source="tray"),
+            set_minor_typo_correction=self.set_minor_typo_correction,
+            set_toggle_hotkey=self.set_toggle_hotkey,
+            request_quit=self.request_quit,
+        )
+        tray = create_tray(ctrl)
+        if tray.start():
+            self._tray = tray
+            log.info("Taskbar tray icon active")
+
     def run(self) -> None:
         self.monitor.scan(force=True)
         if not self.monitor.keyboards:
@@ -1064,6 +1303,7 @@ class AutoSwitchDaemon:
 
         self._setup_ipc()
         self.running = True
+        self._start_tray()
 
         def _stop(signum, _frame):
             log.info("Received signal %d, shutting down...", signum)
@@ -1094,14 +1334,18 @@ class AutoSwitchDaemon:
                 "Keep this Terminal window open (or minimized) while using autoswitch. Press Ctrl+C to stop."
             )
 
+        is_mac = os.uname().sysname == "Darwin" if hasattr(os, "uname") else False
+        poll_timeout = 0.05 if is_mac else 0.25
         try:
             while self.running:
                 extra = [self._ipc_sock.fileno()] if self._ipc_sock else []
-                events, ready_extra = self.monitor.poll(extra_fds=extra, timeout=0.25)
+                events, ready_extra = self.monitor.poll(extra_fds=extra, timeout=poll_timeout)
                 if events:
                     self.process_events(events)
                 if ready_extra:
                     self._handle_ipc()
+                if self._tray is not None:
+                    self._tray.pump()
         finally:
             self._cleanup()
             log.info("autoswitch stopped.")

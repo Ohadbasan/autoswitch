@@ -97,7 +97,18 @@ jobs:
           events, ready = mon.poll(timeout=0.05)
           assert events == [] and ready == []
           mon.close()
-          print("macOS live TIS switching & CoreGraphics probe OK!")
+
+          # Verify native macOS AppKit menu bar tray initializes and cleans up without crashing
+          from autoswitch.tray import TrayController, create_tray
+          st = {"enabled": True, "minor_typo_correction": True, "toggle_hotkey": "double_rshift", "layout": "us", "switch_count": 0}
+          tray = create_tray(TrayController(lambda: st, lambda v: None, lambda v: None, lambda h: None, lambda: None))
+          started = tray.start()
+          print("macOS menu bar tray started:", started)
+          if started:
+              tray.refresh()
+              tray.pump()
+              tray.stop()
+          print("macOS live TIS switching, CoreGraphics & MenuBar probe OK!")
           PY
 
       - name: Run uninstall.sh --purge and verify clean removal
@@ -134,3 +145,4 @@ jobs:
           pip install numpy wordfreq
           python -m unittest discover -s tests -v
           python -c "from autoswitch.platform_win import WindowsLayoutManager; lm = WindowsLayoutManager(); print('Win layout:', lm.get_current_layout(), 'sources:', lm.get_sources())"
+          python -c "from autoswitch.tray import TrayController, create_tray; st = {'enabled': True, 'minor_typo_correction': True, 'toggle_hotkey': 'double_rshift', 'layout': 'us', 'switch_count': 0}; t = create_tray(TrayController(lambda: st, lambda v: None, lambda v: None, lambda h: None, lambda: None)); ok = t.start(); print('Win tray started:', ok); t.refresh(); t.stop()"
