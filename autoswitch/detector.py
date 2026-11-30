@@ -228,7 +228,7 @@ class LanguageDetector:
             required_margin = self.switch_margin
             if len(tgt_core) == 2:
                 required_margin += 0.65
-            if cur_score.zipf >= 2.4:
+            if cur_score.zipf >= 2.4 and cur_core == current_text:
                 required_margin += 0.75
             if cur_score.zipf >= 3.5 and cur_score.lm_score >= -3.25:
                 required_margin += 1.4
