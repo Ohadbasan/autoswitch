@@ -1,0 +1,462 @@
+"""End-to-end deterministic simulation tests for AutoSwitchDaemon.
+
+Simulates a real focused text editor, GNOME layout state, physical keyboard events
+(including fast rollover, intra-batch events, EVIOCGRAB buffering, Backspace editing,
+mouse clicks, shortcuts, CapsLock, and double-tap Right Shift), and verifies the exact
+final text on screen."""
+
+from __future__ import annotations
+
+import time
+import unittest
+from collections import deque
+from typing import Deque, List, Optional
+from unittest.mock import patch
+
+from autoswitch.config import Config
+from autoswitch.daemon import AutoSwitchDaemon
+from autoswitch.detector import LanguageDetector
+from autoswitch.input_io import RawKeyEvent
+from autoswitch.keycodes import (
+    BTN_LEFT,
+    KEY_1,
+    KEY_BACKSPACE,
+    KEY_C,
+    KEY_LEFT,
+    KEY_LEFTCTRL,
+    KEY_LEFTSHIFT,
+    KEY_RIGHTSHIFT,
+    KEY_SLASH,
+    KEY_SPACE,
+    LAYOUTS,
+    KeyStroke,
+    render_keystrokes,
+    string_to_keystrokes,
+)
+
+
+class SimulatedDesktop:
+    """Simulates focused editor text buffer + GNOME layout + evdev grab + uinput replay."""
+
+    def __init__(self, initial_layout: str = "us") -> None:
+        self.layout = initial_layout
+        self.sources = ["us", "il"]
+        self.text = ""
+        self.grabbed = False
+        self.capslock = False
+        self.shift_down = False
+        self.ctrl_down = False
+        self._queued_while_poll: Deque[RawKeyEvent] = deque()
+        self._queued_during_grab: Deque[RawKeyEvent] = deque()
+        self.switch_calls = 0
+
+    def _apply_char(self, code: int, shift: bool) -> None:
+        if code == KEY_SPACE:
+            self.text += " "
+            return
+        if code == KEY_BACKSPACE:
+            if self.text:
+                self.text = self.text[:-1]
+            return
+        pair = LAYOUTS[self.layout].get(code)
+        if pair is not None:
+            self.text += pair[1] if shift else pair[0]
+
+    def physical_event(self, code: int, value: int) -> RawKeyEvent:
+        """Emit a physical key event; delivers to editor unless keyboard is grabbed."""
+        if code in (KEY_LEFTSHIFT, KEY_RIGHTSHIFT):
+            self.shift_down = value == 1
+        elif code == KEY_LEFTCTRL:
+            self.ctrl_down = value == 1
+        elif value == 1 and not self.grabbed and not self.ctrl_down:
+            self._apply_char(code, self.shift_down)
+        return RawKeyEvent(
+            code=code,
+            value=value,
+            is_pointer=(code == BTN_LEFT),
+            device_name="SimKeyboard",
+            timestamp=time.monotonic(),
+        )
+
+    # --- Mock EvdevMonitor interface ---
+    def grab_keyboards(self) -> None:
+        self.grabbed = True
+
+    def ungrab_keyboards(self) -> None:
+        self.grabbed = False
+
+    def is_capslock_on(self) -> bool:
+        return self.capslock
+
+    def poll(self, extra_fds=None, timeout: float = 0.01):
+        if self._queued_while_poll:
+            evs = list(self._queued_while_poll)
+            self._queued_while_poll.clear()
+            return evs, []
+        return [], []
+
+    def read_nonblocking(self) -> List[RawKeyEvent]:
+        if self.grabbed and self._queued_during_grab:
+            ev = self._queued_during_grab.popleft()
+            return [ev]
+        if not self.grabbed and self._queued_while_poll:
+            evs = list(self._queued_while_poll)
+            self._queued_while_poll.clear()
+            return evs
+        return []
+
+    def close(self) -> None:
+        pass
+
+    # --- Mock GnomeLayoutManager interface ---
+    def get_sources(self) -> List[str]:
+        return list(self.sources)
+
+    def get_current_layout(self) -> str:
+        return self.layout
+
+    def preferred_switch_method(self) -> str:
+        return "super_space"
+
+    def switch_to(self, target_layout: str, send_switch_fn, pump_fn=None, timeout_ms=300, settle_ms=0) -> bool:
+        if self.layout == target_layout:
+            return True
+        send_switch_fn("super_space")
+        if pump_fn:
+            pump_fn()
+        return self.layout == target_layout
+
+    # --- Mock VirtualKeyboard interface ---
+    def send_backspaces(self, count: int) -> None:
+        for _ in range(count):
+            if self.text:
+                self.text = self.text[:-1]
+
+    def send_switch_layout(self, method: str = "super_space") -> None:
+        self.switch_calls += 1
+        idx = self.sources.index(self.layout)
+        self.layout = self.sources[(idx + 1) % len(self.sources)]
+
+    def replay_keystrokes(self, keys: List[KeyStroke]) -> None:
+        for ks in keys:
+            self._apply_char(ks.code, ks.shift)
+
+
+def _tap_keystrokes(
+    desktop: SimulatedDesktop,
+    keys: List[KeyStroke],
+    trailing_space: bool = True,
+) -> List[RawKeyEvent]:
+    """Generate clean physical press+release events for `keys` (+ optional Space)."""
+    evs: List[RawKeyEvent] = []
+    for ks in keys:
+        if ks.shift:
+            evs.append(desktop.physical_event(KEY_LEFTSHIFT, 1))
+        evs.append(desktop.physical_event(ks.code, 1))
+        evs.append(desktop.physical_event(ks.code, 0))
+        if ks.shift:
+            evs.append(desktop.physical_event(KEY_LEFTSHIFT, 0))
+    if trailing_space:
+        evs.append(desktop.physical_event(KEY_SPACE, 1))
+        evs.append(desktop.physical_event(KEY_SPACE, 0))
+    return evs
+
+
+class TestDaemonEndToEnd(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.shared_detector = LanguageDetector(min_word_length=2)
+
+    def _make_daemon(self, initial_layout: str = "us"):
+        desktop = SimulatedDesktop(initial_layout=initial_layout)
+        cfg = Config(
+            enabled=True,
+            layouts=["us", "il"],
+            min_word_length=2,
+            key_delay_ms=0.0,
+            pre_delete_settle_ms=0.0,
+            switch_settle_ms=0.0,
+            switch_timeout_ms=100.0,
+        )
+        # Fresh copy of ignore set per test
+        self.shared_detector.ignore_words = set()
+        daemon = AutoSwitchDaemon(
+            config=cfg,
+            layout_mgr=desktop,
+            detector=self.shared_detector,
+            monitor=desktop,
+            vkbd=desktop,
+        )
+        return desktop, daemon
+
+    def _type_word(
+        self,
+        desktop: SimulatedDesktop,
+        daemon: AutoSwitchDaemon,
+        intended: str,
+        intended_layout: str,
+        trailing_space: bool = True,
+    ) -> None:
+        keys = string_to_keystrokes(intended, intended_layout)
+        self.assertIsNotNone(keys)
+        for ev in _tap_keystrokes(desktop, keys, trailing_space=trailing_space):
+            daemon.process_events([ev])
+
+    def test_simple_us_to_il_and_il_to_us(self) -> None:
+        desktop, daemon = self._make_daemon("us")
+        self._type_word(desktop, daemon, "שלום", "il")
+        self.assertEqual(desktop.text, "שלום ")
+        self.assertEqual(desktop.layout, "il")
+
+        self._type_word(desktop, daemon, "hello", "us")
+        self.assertEqual(desktop.text, "שלום hello ")
+        self.assertEqual(desktop.layout, "us")
+
+    def test_fast_typing_intra_batch_rollover_deletes_all(self) -> None:
+        """Simulate typing 'hfuk kbxu,' ('יכול לנסות') where 'k' arrives in the SAME
+        evdev read batch as Space — verifies ZERO leftover characters from 'hfuk'."""
+        desktop, daemon = self._make_daemon("us")
+        k1 = string_to_keystrokes("יכול", "il")
+        k2 = string_to_keystrokes("לנסות", "il")
+
+        # Type 'hfuk'
+        for ev in _tap_keystrokes(desktop, k1, trailing_space=False):
+            daemon.process_events([ev])
+
+        # Space down, Space up, AND next letter 'k' (ל) down+up arrive in ONE batch!
+        batch = [
+            desktop.physical_event(KEY_SPACE, 1),
+            desktop.physical_event(KEY_SPACE, 0),
+            desktop.physical_event(k2[0].code, 1),
+            desktop.physical_event(k2[0].code, 0),
+        ]
+        daemon.process_events(batch)
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop.text, "יכול ל")
+
+        # Finish typing 'נסות ' (remaining letters of k2)
+        for ev in _tap_keystrokes(desktop, k2[1:], trailing_space=True):
+            daemon.process_events([ev])
+        self.assertEqual(desktop.text, "יכול לנסות ")
+        self.assertEqual(desktop.switch_calls, 1)
+
+    def test_fast_typing_continuous_rollover_still_held_never_aborts(self) -> None:
+        """Simulate 150 WPM rollover where finger is STILL holding down the next letter 'k'
+        when Space releases — daemon must NOT abort and must delete all chars cleanly."""
+        desktop, daemon = self._make_daemon("us")
+        k1 = string_to_keystrokes("יכול", "il")
+        k2 = string_to_keystrokes("לנסות", "il")
+
+        for ev in _tap_keystrokes(desktop, k1, trailing_space=False):
+            daemon.process_events([ev])
+
+        # Space down -> 'k' down (rollover!) -> Space up (while 'k' is STILL held!)
+        batch = [
+            desktop.physical_event(KEY_SPACE, 1),
+            desktop.physical_event(k2[0].code, 1),
+            desktop.physical_event(KEY_SPACE, 0),
+        ]
+        daemon.process_events(batch)
+        # Release 'k' afterwards and finish 'נסות '
+        daemon.process_events([desktop.physical_event(k2[0].code, 0)])
+        for ev in _tap_keystrokes(desktop, k2[1:], trailing_space=True):
+            daemon.process_events([ev])
+
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop.text, "יכול לנסות ")
+
+    def test_keys_typed_during_grab_are_replayed_in_new_layout(self) -> None:
+        """Keys pressed while EVIOCGRAB is active during the ~50ms switch must be queued
+        and replayed cleanly in the NEW layout right after the converted word."""
+        desktop, daemon = self._make_daemon("us")
+        k1 = string_to_keystrokes("שלום", "il")
+        k2 = string_to_keystrokes("מה", "il")
+
+        for ev in _tap_keystrokes(desktop, k1, trailing_space=False):
+            daemon.process_events([ev])
+
+        # Pre-queue physical events that will arrive DURING the grab (grabbed -> not on screen yet!)
+        desktop._queued_during_grab.extend([
+            RawKeyEvent(k2[0].code, 1, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(k2[0].code, 0, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(k2[1].code, 1, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(k2[1].code, 0, False, "SimKeyboard", time.monotonic()),
+        ])
+
+        daemon.process_events([
+            desktop.physical_event(KEY_SPACE, 1),
+            desktop.physical_event(KEY_SPACE, 0),
+        ])
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop.text, "שלום מה")
+
+        # Typing Space after 'מה' should keep it in Hebrew without switching back!
+        daemon.process_events([
+            desktop.physical_event(KEY_SPACE, 1),
+            desktop.physical_event(KEY_SPACE, 0),
+        ])
+        self.assertEqual(desktop.text, "שלום מה ")
+        self.assertEqual(desktop.layout, "il")
+
+    def test_mid_sentence_bilingual_code_switching(self) -> None:
+        """Typing a bilingual sentence without ever manually switching layout:
+        'אני עובד על github עכשיו ' and 'I love שלום today '."""
+        desktop, daemon = self._make_daemon("il")
+        self._type_word(desktop, daemon, "אני", "il")
+        self._type_word(desktop, daemon, "עובד", "il")
+        self._type_word(desktop, daemon, "על", "il")
+        self._type_word(desktop, daemon, "github", "us")
+        self._type_word(desktop, daemon, "עכשיו", "il")
+        self.assertEqual(desktop.text, "אני עובד על github עכשיו ")
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop.switch_calls, 2)
+
+        desktop2, daemon2 = self._make_daemon("us")
+        self._type_word(desktop2, daemon2, "I", "us")
+        self._type_word(desktop2, daemon2, "love", "us")
+        self._type_word(desktop2, daemon2, "שלום", "il")
+        self._type_word(desktop2, daemon2, "today", "us")
+        self.assertEqual(desktop2.text, "I love שלום today ")
+        self.assertEqual(desktop2.layout, "us")
+        self.assertEqual(desktop2.switch_calls, 2)
+
+    def test_ambiguous_first_word_back_correction(self) -> None:
+        """When an ambiguous first word ('fi'/'do'/'re'/'עם') is followed by a clear word
+        in the other language, BOTH words are converted cleanly."""
+        cases = [
+            ("us", [("כן", "il"), ("בסדר", "il")], "כן בסדר ", "il"),
+            ("us", [("גם", "il"), ("שלום", "il")], "גם שלום ", "il"),
+            ("us", [("רק", "il"), ("רגע", "il")], "רק רגע ", "il"),
+            ("il", [("go", "us"), ("home", "us")], "go home ", "us"),
+            ("il", [("i", "us"), ("think", "us")], "i think ", "us"),
+            ("il", [("a", "us"), ("good", "us")], "a good ", "us"),
+            ("il", [("so", "us"), ("i", "us"), ("think", "us")], "so i think ", "us"),
+            ("il", [("do", "us"), ("i", "us"), ("looks", "us")], "do i looks ", "us"),
+        ]
+        for start_layout, words, expected_text, expected_layout in cases:
+            desktop, daemon = self._make_daemon(start_layout)
+            for w, w_lay in words:
+                self._type_word(desktop, daemon, w, w_lay)
+            self.assertEqual(desktop.text, expected_text, f"Failed for {words}")
+            self.assertEqual(desktop.layout, expected_layout)
+
+    def test_mid_sentence_bilingual_with_ambiguous_transition(self) -> None:
+        """'אני עובד על ' + 'go home ' or 'i think ' (without switching): back-corrects
+        the English prefix while preserving 'על' in Hebrew!"""
+        desktop, daemon = self._make_daemon("il")
+        self._type_word(desktop, daemon, "אני", "il")
+        self._type_word(desktop, daemon, "עובד", "il")
+        self._type_word(desktop, daemon, "על", "il")
+        self._type_word(desktop, daemon, "go", "us")
+        self._type_word(desktop, daemon, "home", "us")
+        self.assertEqual(desktop.text, "אני עובד על go home ")
+        self.assertEqual(desktop.layout, "us")
+
+        desktop2, daemon2 = self._make_daemon("il")
+        self._type_word(desktop2, daemon2, "אני", "il")
+        self._type_word(desktop2, daemon2, "עובד", "il")
+        self._type_word(desktop2, daemon2, "על", "il")
+        self._type_word(desktop2, daemon2, "i", "us")
+        self._type_word(desktop2, daemon2, "think", "us")
+        self.assertEqual(desktop2.text, "אני עובד על i think ")
+        self.assertEqual(desktop2.layout, "us")
+
+    def test_backspace_editing_and_poisoned_buffer(self) -> None:
+        desktop, daemon = self._make_daemon("us")
+        # Type 'akuu' + Backspace + 'o ' -> 'שלום '
+        keys = string_to_keystrokes("akuu", "us")
+        for ev in _tap_keystrokes(desktop, keys, trailing_space=False):
+            daemon.process_events([ev])
+        daemon.process_events([
+            desktop.physical_event(KEY_BACKSPACE, 1),
+            desktop.physical_event(KEY_BACKSPACE, 0),
+        ])
+        for ev in _tap_keystrokes(desktop, string_to_keystrokes("o", "us"), trailing_space=True):
+            daemon.process_events([ev])
+        self.assertEqual(desktop.text, "שלום ")
+
+        # Backspace past start of empty word -> poisoned -> must NOT corrupt earlier text
+        desktop2, daemon2 = self._make_daemon("us")
+        desktop2.text = "keep "
+        daemon2.process_events([
+            desktop2.physical_event(KEY_BACKSPACE, 1),
+            desktop2.physical_event(KEY_BACKSPACE, 0),
+        ])
+        for ev in _tap_keystrokes(desktop2, string_to_keystrokes("akuo", "us"), trailing_space=True):
+            daemon2.process_events([ev])
+        self.assertEqual(desktop2.text, "keepakuo ")
+        self.assertEqual(desktop2.layout, "us")
+
+    def test_punctuation_triggers_exclamation_and_question(self) -> None:
+        desktop, daemon = self._make_daemon("us")
+        for ev in _tap_keystrokes(desktop, string_to_keystrokes("שלום", "il"), trailing_space=False):
+            daemon.process_events([ev])
+        # Shift + 1 ('!')
+        daemon.process_events([
+            desktop.physical_event(KEY_LEFTSHIFT, 1),
+            desktop.physical_event(KEY_1, 1),
+            desktop.physical_event(KEY_1, 0),
+            desktop.physical_event(KEY_LEFTSHIFT, 0),
+        ])
+        self.assertEqual(desktop.text, "שלום!")
+        self.assertEqual(desktop.layout, "il")
+
+    def test_capslock_mouse_and_shortcuts_safety(self) -> None:
+        # CapsLock skips auto-switch
+        desktop, daemon = self._make_daemon("us")
+        desktop.capslock = True
+        self._type_word(desktop, daemon, "שלום", "il")
+        self.assertEqual(desktop.layout, "us")
+        self.assertEqual(desktop.text, "akuo ")
+
+        # Mouse click prevents back-correcting an earlier word from a different position
+        desktop2, daemon2 = self._make_daemon("us")
+        self._type_word(desktop2, daemon2, "כן", "il")  # stays 'fi '
+        daemon2.process_events([desktop2.physical_event(BTN_LEFT, 1), desktop2.physical_event(BTN_LEFT, 0)])
+        self._type_word(desktop2, daemon2, "בסדר", "il")
+        # 'fi ' was before the mouse click, so ONLY 'בסדר ' gets switched!
+        self.assertEqual(desktop2.text, "fi בסדר ")
+
+        # Ctrl+C clears buffer
+        desktop3, daemon3 = self._make_daemon("us")
+        for ev in _tap_keystrokes(desktop3, string_to_keystrokes("ak", "us"), trailing_space=False):
+            daemon3.process_events([ev])
+        daemon3.process_events([
+            desktop3.physical_event(KEY_LEFTCTRL, 1),
+            desktop3.physical_event(KEY_C, 1),
+            desktop3.physical_event(KEY_C, 0),
+            desktop3.physical_event(KEY_LEFTCTRL, 0),
+        ])
+        self.assertEqual(daemon3._word_buf, [])
+
+    def test_double_tap_right_shift_undo_and_manual(self) -> None:
+        desktop, daemon = self._make_daemon("us")
+        with patch("autoswitch.daemon.add_ignore_word") as mock_add_ignore:
+            self._type_word(desktop, daemon, "שלום", "il")
+            self.assertEqual(desktop.text, "שלום ")
+
+            # Double-tap Right Shift -> UNDOES 'שלום ' back to 'akuo ' and ignores 'akuo'
+            for _ in range(2):
+                daemon.process_events([
+                    desktop.physical_event(KEY_RIGHTSHIFT, 1),
+                    desktop.physical_event(KEY_RIGHTSHIFT, 0),
+                ])
+            self.assertEqual(desktop.text, "akuo ")
+            self.assertEqual(desktop.layout, "us")
+            mock_add_ignore.assert_called_once_with("akuo")
+
+        # Manual convert mid-word (no Space yet)
+        desktop2, daemon2 = self._make_daemon("us")
+        self._type_word(desktop2, daemon2, "שלום", "il", trailing_space=False)
+        self.assertEqual(desktop2.text, "akuo")
+        for _ in range(2):
+            daemon2.process_events([
+                desktop2.physical_event(KEY_RIGHTSHIFT, 1),
+                desktop2.physical_event(KEY_RIGHTSHIFT, 0),
+            ])
+        self.assertEqual(desktop2.text, "שלום")
+        self.assertEqual(desktop2.layout, "il")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

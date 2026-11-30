@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>autoswitch — Never switch your keyboard language again</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta
+      name="description"
+      content="Automatic keyboard layout switcher for Linux, macOS, and Windows. Detects wrong-layout typing with a 0.5ms local neural model, deletes, switches, and retypes."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://autoswitch.uriv.me" />
+    <meta property="og:site_name" content="autoswitch" />
+    <meta
+      property="og:title"
+      content="autoswitch — Never switch your keyboard language again"
+    />
+    <meta
+      property="og:description"
+      content="Detects wrong-layout typing with a 0.5ms local neural model, deletes, switches, and retypes. Works mid-sentence. Open source for Linux, macOS &amp; Windows."
+    />
+    <meta name="twitter:card" content="summary" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #ffffff;
+        color: #0a0a0a;
+        font-family: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+      }
+
+      .mono {
+        font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      }
+
+      .page {
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+
+      .wrap {
+        width: 100%;
+        max-width: 36rem;
+        margin: 0 auto;
+        padding-left: 1.5rem;
+        padding-right: 1.5rem;
+      }
+
+      header.wrap {
+        padding-top: 2rem;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        text-decoration: none;
+        color: #0a0a0a;
+      }
+
+      .brand-mark {
+        width: 1.25rem;
+        height: 1.25rem;
+        border-radius: 5px;
+      }
+
+      .brand-name {
+        font-size: 1rem;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+
+      main.wrap {
+        padding-top: 2.75rem;
+        padding-bottom: 2.75rem;
+        display: flex;
+        flex-direction: column;
+        gap: 2.25rem;
+      }
+
+      .hero {
+        display: flex;
+        flex-direction: column;
+        gap: 1.25rem;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: clamp(2.15rem, 6vw, 3rem);
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        line-height: 1.08;
+      }
+
+      .sub {
+        margin: 0;
+        font-size: 0.97rem;
+        line-height: 1.55;
+        color: #525252;
+        max-width: 32rem;
+      }
+
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        flex-wrap: wrap;
+        padding-top: 0.25rem;
+      }
+
+      .btn-primary {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.72rem 1.4rem;
+        border-radius: 9999px;
+        background: #0a0a0a;
+        color: #ffffff;
+        text-decoration: none;
+        font-size: 0.875rem;
+        font-weight: 500;
+        transition: background 0.15s ease;
+      }
+
+      .btn-primary:hover {
+        background: #262626;
+      }
+
+      .btn-secondary {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.72rem 1.15rem;
+        border-radius: 9999px;
+        border: 1px solid #e5e5e5;
+        background: #ffffff;
+        color: #0a0a0a;
+        text-decoration: none;
+        font-size: 0.875rem;
+        font-weight: 500;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+
+      .btn-secondary:hover {
+        border-color: #a3a3a3;
+        background: #fafafa;
+      }
+
+      /* Demo card matching Crush aesthetic */
+      .card {
+        border: 1px solid #e5e5e5;
+        border-radius: 1rem;
+        overflow: hidden;
+        background: #ffffff;
+      }
+
+      .card-head {
+        padding: 0.625rem 1rem;
+        border-bottom: 1px solid #f5f5f5;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 0.75rem;
+        color: #a3a3a3;
+      }
+
+      .head-left {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+      }
+
+      .layout-pill {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 2.1rem;
+        padding: 0.15rem 0.45rem;
+        border-radius: 9999px;
+        background: #0a0a0a;
+        color: #ffffff;
+        font-size: 0.6875rem;
+        font-weight: 500;
+        letter-spacing: 0.03em;
+        transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease;
+      }
+
+      .layout-pill.flash {
+        transform: scale(1.12);
+      }
+
+      .head-status {
+        color: #737373;
+      }
+
+      .replay-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        border: 0;
+        background: transparent;
+        color: #a3a3a3;
+        font-family: inherit;
+        font-size: 0.75rem;
+        padding: 0.15rem 0.25rem;
+        cursor: pointer;
+        transition: color 0.15s ease;
+      }
+
+      .replay-btn:hover {
+        color: #0a0a0a;
+      }
+
+      .demo-body {
+        padding: 1.4rem 1.25rem 1.25rem;
+        min-height: 11.5rem;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 1.25rem;
+      }
+
+      .editor-text {
+        font-size: 1.15rem;
+        line-height: 1.65;
+        letter-spacing: -0.01em;
+        color: #0a0a0a;
+        word-break: break-word;
+        min-height: 4.2rem;
+      }
+
+      .caret {
+        display: inline-block;
+        width: 2px;
+        height: 1.18em;
+        background: #0a0a0a;
+        vertical-align: -0.18em;
+        margin-left: 1px;
+        animation: blink 1s step-end infinite;
+      }
+
+      .caret.typing {
+        animation: none;
+        opacity: 1;
+      }
+
+      @keyframes blink {
+        0%,
+        50% {
+          opacity: 1;
+        }
+        50.01%,
+        100% {
+          opacity: 0;
+        }
+      }
+
+      .trace-bar {
+        padding-top: 0.75rem;
+        border-top: 1px solid #f5f5f5;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        font-size: 0.72rem;
+        color: #737373;
+        min-height: 1.8rem;
+      }
+
+      .trace-event {
+        transition: opacity 0.2s ease;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .trace-pill {
+        color: #0a0a0a;
+        background: #f5f5f5;
+        padding: 0.12rem 0.45rem;
+        border-radius: 6px;
+        font-weight: 500;
+      }
+
+      /* Install block */
+      .install-card {
+        border: 1px solid #e5e5e5;
+        border-radius: 1rem;
+        overflow: hidden;
+        background: #ffffff;
+      }
+
+      .os-tabs {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0.5rem 0.75rem;
+        border-bottom: 1px solid #f5f5f5;
+        gap: 0.5rem;
+      }
+
+      .tab-group {
+        display: inline-flex;
+        gap: 0.25rem;
+      }
+
+      .os-tab {
+        border: 0;
+        background: transparent;
+        color: #737373;
+        font-family: inherit;
+        font-size: 0.75rem;
+        font-weight: 500;
+        padding: 0.3rem 0.65rem;
+        border-radius: 9999px;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+
+      .os-tab:hover {
+        color: #0a0a0a;
+      }
+
+      .os-tab.active {
+        background: #0a0a0a;
+        color: #ffffff;
+      }
+
+      .copy-btn {
+        border: 0;
+        background: transparent;
+        color: #737373;
+        font-family: inherit;
+        font-size: 0.75rem;
+        cursor: pointer;
+        padding: 0.25rem 0.5rem;
+        border-radius: 6px;
+        transition: color 0.15s ease, background 0.15s ease;
+      }
+
+      .copy-btn:hover {
+        color: #0a0a0a;
+        background: #f5f5f5;
+      }
+
+      .cmd-pre {
+        margin: 0;
+        padding: 0.9rem 1rem;
+        font-size: 0.78rem;
+        line-height: 1.6;
+        color: #171717;
+        overflow-x: auto;
+        white-space: pre;
+      }
+
+      .os-note {
+        padding: 0 1rem 0.85rem;
+        font-size: 0.75rem;
+        color: #737373;
+        line-height: 1.45;
+      }
+
+      footer.wrap {
+        padding-bottom: 2rem;
+        font-size: 0.75rem;
+        color: #a3a3a3;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        flex-wrap: wrap;
+      }
+
+      footer a {
+        color: inherit;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+        transition: color 0.15s ease;
+      }
+
+      footer a:hover {
+        color: #404040;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <header class="wrap">
+        <a class="brand" href="/">
+          <img class="brand-mark" src="/favicon.svg" alt="autoswitch" />
+          <span class="brand-name">autoswitch</span>
+        </a>
+      </header>
+
+      <main class="wrap">
+        <section class="hero">
+          <h1>Never switch your keyboard language again.</h1>
+          <p class="sub">
+            Type in any language — if you're on the wrong layout, autoswitch detects it in 0.5ms with a local neural model, deletes the word, switches your layout, and retypes it. Works mid-sentence too.
+          </p>
+          <div class="actions">
+            <a
+              class="btn-primary"
+              href="https://github.com/uriva/autoswitch"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>View on GitHub</span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 17 17 7" />
+                <path d="M7 7h10v10" />
+              </svg>
+            </a>
+            <a class="btn-secondary" href="#install">Install</a>
+          </div>
+        </section>
+
+        <section class="card" aria-label="Live typing demo">
+          <div class="card-head">
+            <div class="head-left">
+              <span id="layout-pill" class="layout-pill mono">EN</span>
+              <span id="head-status" class="head-status">typing…</span>
+            </div>
+            <button id="replay-btn" class="replay-btn" type="button" aria-label="Replay demo">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <path d="M3 3v5h5" />
+              </svg>
+              <span>Replay</span>
+            </button>
+          </div>
+
+          <div class="demo-body">
+            <div class="editor-text" aria-live="polite">
+              <span id="demo-text"></span><span id="caret" class="caret"></span>
+            </div>
+
+            <div class="trace-bar mono">
+              <span id="trace-event" class="trace-event">CharGRU-LM · 100% local · 0.5ms</span>
+              <span id="trace-badge" class="trace-pill" style="display: none"></span>
+            </div>
+          </div>
+        </section>
+
+        <section id="install" class="install-card" aria-label="Install instructions">
+          <div class="os-tabs">
+            <div class="tab-group" role="tablist">
+              <button class="os-tab active" data-os="linux" role="tab" aria-selected="true" type="button">Linux</button>
+              <button class="os-tab" data-os="mac" role="tab" aria-selected="false" type="button">macOS</button>
+              <button class="os-tab" data-os="windows" role="tab" aria-selected="false" type="button">Windows</button>
+            </div>
+            <button id="copy-btn" class="copy-btn" type="button">Copy</button>
+          </div>
+          <pre id="install-cmd" class="cmd-pre mono"></pre>
+          <div id="install-note" class="os-note"></div>
+        </section>
+      </main>
+
+      <footer class="wrap">
+        <span>MIT Open Source · 100% local · Right Shift ×2 to undo · Linux, macOS &amp; Windows</span>
+        <a
+          href="https://github.com/uriva/autoswitch"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          github.com/uriva/autoswitch
+        </a>
+      </footer>
+    </div>
+
+    <script>
+      const INSTALL_COMMANDS = {
+        linux: {
+          cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch && ./install.sh",
+          note: "Ubuntu / GNOME Wayland (evdev + uinput + IBus). Installs systemd user service and udev rule — no logout needed.",
+        },
+        mac: {
+          cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch && ./install.sh\nautoswitch run",
+          note: "Native CoreGraphics + Carbon TIS. Grant Accessibility permission to your terminal in System Settings.",
+        },
+        windows: {
+          cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch\npip install numpy wordfreq\npython -m autoswitch run",
+          note: "Native Win32 hook + SendInput + direct HKL layout switch. No admin privileges required.",
+        },
+      };
+
+      const cmdEl = document.getElementById("install-cmd");
+      const noteEl = document.getElementById("install-note");
+      const copyBtn = document.getElementById("copy-btn");
+      const tabs = document.querySelectorAll(".os-tab");
+      let activeOs = "linux";
+
+      function detectOs() {
+        const ua = navigator.userAgent || "";
+        if (/Mac/i.test(ua)) return "mac";
+        if (/Win/i.test(ua)) return "windows";
+        return "linux";
+      }
+
+      function selectOs(os) {
+        activeOs = os;
+        tabs.forEach((t) => {
+          const on = t.dataset.os === os;
+          t.classList.toggle("active", on);
+          t.setAttribute("aria-selected", String(on));
+        });
+        cmdEl.textContent = INSTALL_COMMANDS[os].cmd;
+        noteEl.textContent = INSTALL_COMMANDS[os].note;
+        copyBtn.textContent = "Copy";
+      }
+
+      tabs.forEach((t) => t.addEventListener("click", () => selectOs(t.dataset.os)));
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(INSTALL_COMMANDS[activeOs].cmd);
+          copyBtn.textContent = "Copied";
+          setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
+        } catch {}
+      });
+      selectOs(detectOs());
+
+      // Animated live typing demo
+      const textEl = document.getElementById("demo-text");
+      const caretEl = document.getElementById("caret");
+      const pillEl = document.getElementById("layout-pill");
+      const statusEl = document.getElementById("head-status");
+      const traceEl = document.getElementById("trace-event");
+      const badgeEl = document.getElementById("trace-badge");
+      const replayBtn = document.getElementById("replay-btn");
+
+      const SCRIPT = [
+        { type: "layout", to: "EN" },
+        { type: "type", text: "akuo " },
+        { type: "switch", del: 5, to: "HE", retype: "שלום ", trace: "'akuo' → 'שלום'", badge: "Δ +6.4" },
+        { type: "type", text: "בוא נבדוק " },
+        { type: "type", text: "ןא " },
+        { type: "switch", del: 3, to: "EN", retype: "it ", trace: "'ןא' → 'it'", badge: "Δ +6.5" },
+        { type: "type", text: "works mid-sentence " },
+        { type: "type", text: "tbh " },
+        { type: "switch", del: 4, to: "HE", retype: "אני ", trace: "'tbh' → 'אני'", badge: "Δ +4.3" },
+        { type: "type", text: "לא מאמין" },
+      ];
+
+      let runId = 0;
+
+      function wait(ms) {
+        return new Promise((r) => setTimeout(r, ms));
+      }
+
+      async function playDemo() {
+        const myId = ++runId;
+        let buf = "";
+        textEl.textContent = "";
+        badgeEl.style.display = "none";
+        traceEl.textContent = "CharGRU-LM · 100% local · 0.5ms";
+        statusEl.textContent = "typing…";
+
+        const setLayout = (lang, flash = false) => {
+          pillEl.textContent = lang;
+          if (flash) {
+            pillEl.classList.add("flash");
+            setTimeout(() => pillEl.classList.remove("flash"), 220);
+          }
+        };
+
+        await wait(350);
+        for (const step of SCRIPT) {
+          if (myId !== runId) return;
+          if (step.type === "layout") {
+            setLayout(step.to, false);
+          } else if (step.type === "type") {
+            caretEl.classList.add("typing");
+            statusEl.textContent = "typing…";
+            for (const ch of step.text) {
+              if (myId !== runId) return;
+              buf += ch;
+              textEl.textContent = buf;
+              await wait(ch === " " ? 110 : 72 + Math.random() * 28);
+            }
+          } else if (step.type === "switch") {
+            statusEl.textContent = `switched → ${step.to}`;
+            traceEl.textContent = step.trace;
+            badgeEl.textContent = step.badge;
+            badgeEl.style.display = "inline-block";
+            await wait(90);
+            for (let i = 0; i < step.del; i++) {
+              if (myId !== runId) return;
+              buf = buf.slice(0, -1);
+              textEl.textContent = buf;
+              await wait(24);
+            }
+            setLayout(step.to, true);
+            await wait(70);
+            for (const ch of step.retype) {
+              if (myId !== runId) return;
+              buf += ch;
+              textEl.textContent = buf;
+              await wait(28);
+            }
+            await wait(220);
+          }
+        }
+
+        if (myId !== runId) return;
+        caretEl.classList.remove("typing");
+        statusEl.textContent = "done";
+        await wait(4500);
+        if (myId === runId) playDemo();
+      }
+
+      replayBtn.addEventListener("click", () => playDemo());
+      playDemo();
+    </script>
+  </body>
+</html>

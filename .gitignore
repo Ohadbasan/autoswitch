@@ -1,0 +1,10 @@
+.venv/
+.runtime-venv/
+.wrangler/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.DS_Store
