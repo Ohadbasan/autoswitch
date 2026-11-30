@@ -256,12 +256,16 @@ def render_keystrokes(keys: List[KeyStroke], layout: str) -> str:
 
 def is_universal_trigger(code: int, shift: bool) -> bool:
     """Return True if this key ends a word cleanly in BOTH US and IL layouts
-    and is safe to backspace-and-retype after (unlike Enter or Tab)."""
+    and is safe to backspace-and-retype after in passive mode."""
     if code == KEY_SPACE:
         return True
     if shift and code in (KEY_1, KEY_SLASH):  # '!' and '?' in both US and IL
         return True
     return False
+
+
+def is_enter_key(code: int) -> bool:
+    return code in (KEY_ENTER, KEY_KPENTER)
 
 
 def string_to_keystrokes(text: str, layout: str) -> Optional[List[KeyStroke]]:
@@ -282,15 +286,9 @@ def string_to_keystrokes(text: str, layout: str) -> Optional[List[KeyStroke]]:
     return result
 
 
-# Keycodes to register on our virtual uinput keyboard
+# Register full standard keyboard + media/Fn keycodes on uinput (excluding mouse/gamepad BTN_* 256..351)
 ALL_UINPUT_KEYS = sorted(
-    set(LAYOUT_US.keys())
-    | RESET_KEYS
-    | SHIFT_KEYS
-    | NON_SHIFT_MODIFIERS
-    | {
-        KEY_BACKSPACE,
-        KEY_SPACE,
-        KEY_CAPSLOCK,
-    }
+    set(range(1, 249))
+    | set(range(352, 536))
+    | {KEY_KEYBOARD}
 )

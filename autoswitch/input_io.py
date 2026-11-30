@@ -1,4 +1,4 @@
-"""Zero-dependency Linux evdev reader (with hotplug + brief grab) and uinput virtual keyboard."""
+"""Zero-dependency Linux evdev reader (with hotplug + pass-through grab) and uinput virtual keyboard."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import select
 import struct
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from .keycodes import (
     ALL_UINPUT_KEYS,
@@ -69,7 +69,7 @@ def _IOR(type_: str, nr: int, size: int) -> int:
 # uinput ioctls
 UI_DEV_CREATE = _IO("U", 1)
 UI_DEV_DESTROY = _IO("U", 2)
-UINPUT_SETUP_FMT = "HHHH80sI"  # struct input_id (4*u16) + char name[80] + u32 ff_effects_max
+UINPUT_SETUP_FMT = "HHHH80sI"
 UI_DEV_SETUP = _IOW("U", 3, struct.calcsize(UINPUT_SETUP_FMT))
 UI_SET_EVBIT = _IOW("U", 100, 4)
 UI_SET_KEYBIT = _IOW("U", 101, 4)
@@ -82,6 +82,10 @@ def EVIOCGNAME(length: int) -> int:
     return _IOR("E", 0x06, length)
 
 
+def EVIOCGKEY(length: int) -> int:
+    return _IOR("E", 0x18, length)
+
+
 def EVIOCGLED(length: int) -> int:
     return _IOR("E", 0x19, length)
 
@@ -90,7 +94,6 @@ def EVIOCGBIT(ev: int, length: int) -> int:
     return _IOR("E", 0x20 + ev, length)
 
 
-# struct input_event on 64-bit Linux: timeval (2*long) + u16 type + u16 code + s32 value
 INPUT_EVENT_STRUCT = struct.Struct("llHHi")
 INPUT_EVENT_SIZE = INPUT_EVENT_STRUCT.size
 
@@ -111,8 +114,16 @@ def _get_device_name(fd: int) -> str:
         return ""
 
 
+def _any_key_held(fd: int) -> bool:
+    buf = bytearray(96)
+    try:
+        fcntl.ioctl(fd, EVIOCGKEY(len(buf)), buf)
+        return any(buf)
+    except OSError:
+        return False
+
+
 def _classify_device(fd: int) -> Tuple[bool, bool]:
-    """Return (is_keyboard, is_pointer) based on evdev capability bitmaps."""
     ev_bits = bytearray(4)
     try:
         fcntl.ioctl(fd, EVIOCGBIT(0, len(ev_bits)), ev_bits)
@@ -121,7 +132,7 @@ def _classify_device(fd: int) -> Tuple[bool, bool]:
     if not _test_bit(ev_bits, EV_KEY):
         return False, False
 
-    key_bits = bytearray(96)  # Covers keycodes 0..767 (includes BTN_LEFT=272)
+    key_bits = bytearray(96)
     try:
         fcntl.ioctl(fd, EVIOCGBIT(EV_KEY, len(key_bits)), key_bits)
     except OSError:
@@ -157,13 +168,28 @@ class RawKeyEvent:
 
 
 class EvdevMonitor:
-    """Monitors physical keyboards and mouse buttons with hotplug + brief grab support."""
+    """Monitors physical keyboards (with pass-through EVIOCGRAB) and mouse clicks."""
 
-    def __init__(self, rescan_interval: float = 2.5) -> None:
+    def __init__(self, rescan_interval: float = 2.5, passthrough: bool = True) -> None:
         self._devices: Dict[str, InputDevice] = {}
         self._rescan_interval = rescan_interval
         self._last_scan = 0.0
+        self.is_passthrough = passthrough
         self.permission_errors: List[str] = []
+
+    def _grab_device_cleanly(self, dev: InputDevice) -> None:
+        if not dev.is_keyboard or dev.grabbed:
+            return
+        # Wait briefly so any key currently down (e.g. Enter that started the service)
+        # releases before we grab, preventing stuck keys in Mutter.
+        deadline = time.monotonic() + 0.25
+        while _any_key_held(dev.fd) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        try:
+            fcntl.ioctl(dev.fd, EVIOCGRAB, 1)
+            dev.grabbed = True
+        except OSError:
+            pass
 
     def scan(self, force: bool = False) -> None:
         now = time.monotonic()
@@ -198,13 +224,16 @@ class EvdevMonitor:
                 os.close(fd)
                 continue
 
-            self._devices[path] = InputDevice(
+            dev = InputDevice(
                 path=path,
                 fd=fd,
                 name=name,
                 is_keyboard=is_kbd,
                 is_pointer=is_ptr,
             )
+            if self.is_passthrough and is_kbd:
+                self._grab_device_cleanly(dev)
+            self._devices[path] = dev
 
         self.permission_errors = perm_errors
 
@@ -227,8 +256,6 @@ class EvdevMonitor:
             self._close_device(path)
 
     def grab_keyboards(self) -> None:
-        """Briefly grab physical keyboards so user's fast typing cannot collide with
-        injected Backspaces or Super+Space. Always pair with try/finally ungrab_keyboards()."""
         for dev in self.keyboards:
             if not dev.grabbed:
                 try:
@@ -296,7 +323,6 @@ class EvdevMonitor:
         return events
 
     def read_nonblocking(self) -> List[RawKeyEvent]:
-        """Drain any currently queued physical events without blocking (used while grabbed)."""
         events: List[RawKeyEvent] = []
         for dev in list(self._devices.values()):
             events.extend(self._read_fd(dev))
@@ -329,12 +355,13 @@ class EvdevMonitor:
 
 
 class VirtualKeyboard:
-    """uinput virtual keyboard for injecting Backspaces, layout switch, and retyped keys."""
+    """uinput virtual keyboard acting as both pass-through proxy and switch injector."""
 
-    def __init__(self, key_delay_ms: float = 1.5) -> None:
+    def __init__(self, key_delay_ms: float = 3.0) -> None:
         self.key_delay = max(0.0, key_delay_ms / 1000.0)
         self._fd: Optional[int] = None
         self._registered_keys = set(ALL_UINPUT_KEYS)
+        self._held: Set[int] = set()
         self._setup()
 
     def _setup(self) -> None:
@@ -371,14 +398,33 @@ class VirtualKeyboard:
     def press(self, code: int) -> None:
         if code not in self._registered_keys:
             return
+        self._held.add(code)
         self._emit(EV_KEY, code, 1)
         self._sync()
 
     def release(self, code: int) -> None:
         if code not in self._registered_keys:
             return
+        if code not in self._held:
+            return
+        self._held.discard(code)
         self._emit(EV_KEY, code, 0)
         self._sync()
+
+    def forward_raw(self, code: int, value: int) -> None:
+        """Forward a physical key press/release in pass-through mode.
+        Ignores value=2 (kernel repeat) since Wayland/Mutter handles key repeat cleanly."""
+        if value == 1:
+            self.press(code)
+        elif value == 0:
+            self.release(code)
+
+    def release_all_held(self) -> List[int]:
+        """Release all currently pressed keys on the virtual keyboard and return them."""
+        held = list(self._held)
+        for code in held:
+            self.release(code)
+        return held
 
     def tap(self, code: int, delay: Optional[float] = None) -> None:
         if code not in self._registered_keys:
@@ -399,7 +445,6 @@ class VirtualKeyboard:
         if method == "xf86keyboard":
             self.tap(KEY_KEYBOARD, delay=0.008)
         else:
-            # Crisp Super+Space (~24ms total)
             self.press(KEY_LEFTMETA)
             time.sleep(0.006)
             self.tap(KEY_SPACE, delay=0.006)
@@ -427,6 +472,10 @@ class VirtualKeyboard:
 
     def close(self) -> None:
         if self._fd is not None:
+            try:
+                self.release_all_held()
+            except OSError:
+                pass
             try:
                 fcntl.ioctl(self._fd, UI_DEV_DESTROY)
             except OSError:

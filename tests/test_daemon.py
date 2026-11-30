@@ -22,6 +22,7 @@ from autoswitch.keycodes import (
     KEY_1,
     KEY_BACKSPACE,
     KEY_C,
+    KEY_ENTER,
     KEY_LEFT,
     KEY_LEFTCTRL,
     KEY_LEFTSHIFT,
@@ -506,6 +507,212 @@ class TestDaemonEndToEnd(unittest.TestCase):
         self._type_word(desktop, daemon, "שלום", "il")
         self.assertEqual(desktop.text, "akuo שלום ")
         self.assertEqual(desktop.layout, "il")
+
+
+class SimulatedPassthroughDesktop:
+    """Simulates Linux pass-through mode (EVIOCGRAB on physical keyboard -> all keys
+    reach the focused editor strictly via VirtualKeyboard)."""
+
+    def __init__(self, initial_layout: str = "us") -> None:
+        self.layout = initial_layout
+        self.sources = ["us", "il"]
+        self.text = ""
+        self.is_passthrough = True
+        self.capslock = False
+        self._uinput_held: set[int] = set()
+        self.switch_calls = 0
+
+    def _apply_uinput_press(self, code: int) -> None:
+        if code == KEY_SPACE:
+            self.text += " "
+            return
+        if code == KEY_BACKSPACE:
+            if self.text:
+                self.text = self.text[:-1]
+            return
+        if code in (KEY_ENTER,):
+            self.text += "\n"
+            return
+        pair = LAYOUTS[self.layout].get(code)
+        if pair is not None:
+            shift = bool(self._uinput_held & {KEY_LEFTSHIFT, KEY_RIGHTSHIFT})
+            self.text += pair[1] if shift else pair[0]
+
+    def physical_event(self, code: int, value: int) -> RawKeyEvent:
+        # In pass-through mode physical events NEVER reach the editor directly!
+        return RawKeyEvent(
+            code=code,
+            value=value,
+            is_pointer=(code == BTN_LEFT),
+            device_name="SimPassthroughKbd",
+            timestamp=time.monotonic(),
+        )
+
+    # --- EvdevMonitor interface ---
+    def is_capslock_on(self) -> bool:
+        return self.capslock
+
+    def close(self) -> None:
+        pass
+
+    # --- GnomeLayoutManager interface ---
+    def get_sources(self) -> List[str]:
+        return list(self.sources)
+
+    def get_current_layout(self) -> str:
+        return self.layout
+
+    def preferred_switch_method(self) -> str:
+        return "super_space"
+
+    def switch_to(self, target_layout: str, send_switch_fn, pump_fn=None, timeout_ms=300, settle_ms=0) -> bool:
+        if self.layout == target_layout:
+            return True
+        send_switch_fn("super_space")
+        return self.layout == target_layout
+
+    # --- VirtualKeyboard interface ---
+    def press(self, code: int) -> None:
+        self._uinput_held.add(code)
+        self._apply_uinput_press(code)
+
+    def release(self, code: int) -> None:
+        self._uinput_held.discard(code)
+
+    def forward_raw(self, code: int, value: int) -> None:
+        if value == 1:
+            self.press(code)
+        elif value == 0:
+            self.release(code)
+
+    def release_all_held(self) -> List[int]:
+        held = list(self._uinput_held)
+        self._uinput_held.clear()
+        return held
+
+    def send_backspaces(self, count: int) -> None:
+        for _ in range(count):
+            if self.text:
+                self.text = self.text[:-1]
+
+    def send_switch_layout(self, method: str = "super_space") -> None:
+        self.switch_calls += 1
+        idx = self.sources.index(self.layout)
+        self.layout = self.sources[(idx + 1) % len(self.sources)]
+
+    def replay_keystrokes(self, keys: List[KeyStroke]) -> None:
+        for ks in keys:
+            if ks.shift:
+                self._uinput_held.add(KEY_LEFTSHIFT)
+            else:
+                self._uinput_held.discard(KEY_LEFTSHIFT)
+            self._apply_uinput_press(ks.code)
+        self._uinput_held.discard(KEY_LEFTSHIFT)
+
+
+class TestDaemonPassthrough(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.shared_detector = LanguageDetector(min_word_length=2)
+
+    def _make_daemon(self, initial_layout: str = "us"):
+        desktop = SimulatedPassthroughDesktop(initial_layout=initial_layout)
+        cfg = Config(
+            enabled=True,
+            layouts=["us", "il"],
+            min_word_length=2,
+            key_delay_ms=0.0,
+            pre_delete_settle_ms=0.0,
+            switch_settle_ms=0.0,
+            switch_timeout_ms=100.0,
+        )
+        self.shared_detector.ignore_words = set()
+        daemon = AutoSwitchDaemon(
+            config=cfg,
+            layout_mgr=desktop,
+            detector=self.shared_detector,
+            monitor=desktop,
+            vkbd=desktop,
+        )
+        return desktop, daemon
+
+    def test_enter_fixes_fi_kdnrh_before_sending(self) -> None:
+        """'fi kdnrh' + Enter (chat message without trailing Space) must become 'כן לגמרי\\n'."""
+        desktop, daemon = self._make_daemon("us")
+        events: List[RawKeyEvent] = []
+        for word, sp in [("כן", True), ("לגמרי", False)]:
+            events.extend(_tap_keystrokes(desktop, string_to_keystrokes(word, "il"), trailing_space=sp))
+        events.append(desktop.physical_event(KEY_ENTER, 1))
+        events.append(desktop.physical_event(KEY_ENTER, 0))
+        daemon.process_events(events)
+        self.assertEqual(desktop.text, "כן לגמרי\n")
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop._uinput_held, set())
+
+    def test_enter_fixes_single_word_messages(self) -> None:
+        """Single-word chat messages ('akuo<Enter>' -> 'שלום\\n', 'יקךךם<Enter>' -> 'hello\\n')."""
+        desktop, daemon = self._make_daemon("us")
+        evs = _tap_keystrokes(desktop, string_to_keystrokes("שלום", "il"), trailing_space=False)
+        evs += [desktop.physical_event(KEY_ENTER, 1), desktop.physical_event(KEY_ENTER, 0)]
+        daemon.process_events(evs)
+        self.assertEqual(desktop.text, "שלום\n")
+        self.assertEqual(desktop.layout, "il")
+
+        evs2 = _tap_keystrokes(desktop, string_to_keystrokes("hello", "us"), trailing_space=False)
+        evs2 += [desktop.physical_event(KEY_ENTER, 1), desktop.physical_event(KEY_ENTER, 0)]
+        daemon.process_events(evs2)
+        self.assertEqual(desktop.text, "שלום\nhello\n")
+        self.assertEqual(desktop.layout, "us")
+
+    def test_extreme_200wpm_rollover_hakol_mesukan_zero_garble(self) -> None:
+        """Reproduces 'vהכלו מכן' bug: typing 'הכל מסוכן ' ('vfk nxufi ') with overlapping
+        fingers all arriving in ONE batch must produce exact 'הכל מסוכן ' with zero stray chars."""
+        desktop, daemon = self._make_daemon("us")
+        k1 = string_to_keystrokes("הכל", "il")     # v, f, k
+        k2 = string_to_keystrokes("מסוכן", "il")   # n, x, u, f, i
+
+        # Simulate chaotic 200 WPM overlapping rollover (keys pressed before previous released!)
+        batch = [
+            desktop.physical_event(k1[0].code, 1),  # v down
+            desktop.physical_event(k1[1].code, 1),  # f down
+            desktop.physical_event(k1[0].code, 0),  # v up
+            desktop.physical_event(k1[2].code, 1),  # k down
+            desktop.physical_event(k1[1].code, 0),  # f up
+            desktop.physical_event(KEY_SPACE, 1),   # Space down (while k STILL held!)
+            desktop.physical_event(k2[0].code, 1),  # n down (before Space up!)
+            desktop.physical_event(k1[2].code, 0),  # k up
+            desktop.physical_event(k2[1].code, 1),  # x down
+            desktop.physical_event(KEY_SPACE, 0),   # Space up
+            desktop.physical_event(k2[2].code, 1),  # u down
+            desktop.physical_event(k2[0].code, 0),  # n up
+            desktop.physical_event(k2[3].code, 1),  # f down
+            desktop.physical_event(k2[1].code, 0),  # x up
+            desktop.physical_event(k2[4].code, 1),  # i down
+            desktop.physical_event(k2[2].code, 0),  # u up
+            desktop.physical_event(KEY_SPACE, 1),   # Space down
+            desktop.physical_event(k2[3].code, 0),  # f up
+            desktop.physical_event(k2[4].code, 0),  # i up
+            desktop.physical_event(KEY_SPACE, 0),   # Space up
+        ]
+        daemon.process_events(batch)
+        self.assertEqual(desktop.text, "הכל מסוכן ")
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop.switch_calls, 1)
+        self.assertEqual(desktop._uinput_held, set())
+
+    def test_shift_enter_preserves_shift_and_fixes_word(self) -> None:
+        desktop, daemon = self._make_daemon("us")
+        evs = _tap_keystrokes(desktop, string_to_keystrokes("שלום", "il"), trailing_space=False)
+        evs += [
+            desktop.physical_event(KEY_LEFTSHIFT, 1),
+            desktop.physical_event(KEY_ENTER, 1),
+            desktop.physical_event(KEY_ENTER, 0),
+            desktop.physical_event(KEY_LEFTSHIFT, 0),
+        ]
+        daemon.process_events(evs)
+        self.assertEqual(desktop.text, "שלום\n")
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop._uinput_held, set())
 
 
 if __name__ == "__main__":

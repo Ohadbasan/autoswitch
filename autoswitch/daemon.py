@@ -17,7 +17,6 @@ from typing import Deque, List, Optional, Set, Tuple
 from .config import Config, control_socket_path
 from .detector import LanguageDetector
 from .input_io import RawKeyEvent
-from .platform_factory import create_platform_backends
 from .keycodes import (
     KEY_BACKSPACE,
     KEY_RIGHTSHIFT,
@@ -28,9 +27,11 @@ from .keycodes import (
     RESET_KEYS,
     SHIFT_KEYS,
     KeyStroke,
+    is_enter_key,
     is_universal_trigger,
     render_keystrokes,
 )
+from .platform_factory import create_platform_backends
 
 log = logging.getLogger("autoswitch")
 
@@ -42,7 +43,6 @@ class CompletedWord:
     layout: str
     text: str
     timestamp: float
-    # True only if this word was typed uninterrupted (eligible for 1-word back-correction)
     back_correctable: bool = True
 
 
@@ -82,7 +82,11 @@ class AutoSwitchDaemon:
             self.monitor = monitor
             self.vkbd = vkbd
             self._owns_vkbd = False
-        self.detector = detector if detector is not None else LanguageDetector(min_word_length=config.min_word_length)
+        self.detector = (
+            detector
+            if detector is not None
+            else LanguageDetector(min_word_length=config.min_word_length)
+        )
         self._ipc_sock: Optional[socket.socket] = None
 
         # Modifier, held-key & word-buffer state
@@ -94,18 +98,26 @@ class AutoSwitchDaemon:
         self._poison_bs_count = 0
         self._last_bs_time = 0.0
 
-        # Right-Shift double-tap state
+        # Right-Shift double-tap toggle state
         self._rshift_down_at = 0.0
         self._rshift_clean = False
         self._last_rshift_tap = 0.0
 
-        # History for Undo / Manual switch / Multi-word Back-correction / Status
+        # History for Multi-word Back-correction / Context / Status
         self._last_completed: Optional[CompletedWord] = None
         self._word_chain: Deque[CompletedWord] = deque(maxlen=3)
         self._last_auto: Optional[AutoSwitchRecord] = None
         self._recent_switches: Deque[dict] = deque(maxlen=15)
         self._switch_count = 0
         self._started_at = time.time()
+
+    @property
+    def _passthrough(self) -> bool:
+        return bool(getattr(self.monitor, "is_passthrough", False))
+
+    def _forward(self, code: int, value: int) -> None:
+        if self._passthrough and self.vkbd is not None:
+            self.vkbd.forward_raw(code, value)
 
     def _setup_ipc(self) -> None:
         if not hasattr(socket, "AF_UNIX"):
@@ -129,6 +141,11 @@ class AutoSwitchDaemon:
             self._ipc_sock = None
 
     def _cleanup(self) -> None:
+        if self.vkbd is not None and hasattr(self.vkbd, "release_all_held"):
+            try:
+                self.vkbd.release_all_held()
+            except OSError:
+                pass
         self.monitor.close()
         if self.vkbd is not None and self._owns_vkbd:
             self.vkbd.close()
@@ -170,11 +187,56 @@ class AutoSwitchDaemon:
             elif code in NON_SHIFT_MODIFIERS:
                 self._held_mods.discard(code)
 
+    def _perform_replace_passthrough(
+        self,
+        keys: List[KeyStroke],
+        trigger: KeyStroke,
+        target_layout: str,
+    ) -> bool:
+        """Pass-through mode replacement: because physical keyboards are grabbed and
+        `trigger` (Space / Enter / ! / ?) has NOT been forwarded to uinput yet, the
+        focused app has EXACTLY `len(keys)` characters on screen and ZERO physical keys
+        can interleave while we delete, switch layout, replay, and then forward `trigger`."""
+        if self.vkbd is None:
+            return False
+
+        # Release any currently held rollover/Shift keys on uinput so none collide with Super
+        released_held = self.vkbd.release_all_held() if hasattr(self.vkbd, "release_all_held") else []
+        held_shifts = [c for c in released_held if c in SHIFT_KEYS]
+
+        # Tiny settle so the app finishes committing the last character before Backspaces
+        settle_s = max(0.0, min(self.config.pre_delete_settle_ms, 12.0) / 1000.0)
+        if settle_s > 0:
+            time.sleep(settle_s)
+
+        self.vkbd.send_backspaces(len(keys))
+        switched = self.layout_mgr.switch_to(
+            target_layout,
+            self.vkbd.send_switch_layout,
+            timeout_ms=self.config.switch_timeout_ms,
+            settle_ms=self.config.switch_settle_ms,
+        )
+        if not switched:
+            log.warning(
+                "Layout switch to %s not confirmed within %.0fms; restoring text",
+                target_layout,
+                self.config.switch_timeout_ms,
+            )
+
+        self.vkbd.replay_keystrokes(keys)
+
+        # Restore Shift if it was held for the trigger (e.g. '!', '?', Shift+Enter), then emit trigger
+        for sc in held_shifts:
+            self.vkbd.press(sc)
+        if held_shifts:
+            time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
+        self.vkbd.press(trigger.code)
+        return switched
+
+    # --- Passive mode helpers (macOS / Windows / non-passthrough tests) ---
     def _consume_rollover_event(
         self, ev: RawKeyEvent, rollover_keys: List[KeyStroke]
     ) -> bool:
-        """Process an event arriving between trigger press and grab/backspace.
-        Returns False only if the user explicitly aborted with a shortcut, click, or nav key."""
         self._update_key_state(ev)
         if ev.code in MOUSE_BUTTONS and ev.value == 1:
             return False
@@ -197,25 +259,16 @@ class AutoSwitchDaemon:
         trigger: Optional[KeyStroke],
         pending_batch: Optional[Deque[RawKeyEvent]],
     ) -> Tuple[bool, List[KeyStroke], bool]:
-        """Drain any events already read in the same evdev batch, wait for trigger/Shift
-        release + brief pre-delete settle, and determine whether all physical keys are up
-        (safe for EVIOCGRAB). Never aborts simply because a fast typist rolled over onto
-        the next letter!
-        Returns (should_proceed, rollover_keys, can_grab)."""
         rollover_keys: List[KeyStroke] = []
-
-        # 1. Consume any events already read in the same OS read batch right after trigger
         if pending_batch is not None:
             while pending_batch:
                 ev = pending_batch.popleft()
                 if not self._consume_rollover_event(ev, rollover_keys):
                     return False, rollover_keys, False
 
-        # 2. Wait briefly for trigger key (e.g. Space) and Shift to be released
         wait_keys: Set[int] = set(self._held_shift)
         if trigger is not None and trigger.code in self._held_keys:
             wait_keys.add(trigger.code)
-
         if wait_keys:
             deadline = time.monotonic() + 0.09
             while (self._held_keys & wait_keys) and time.monotonic() < deadline:
@@ -224,9 +277,6 @@ class AutoSwitchDaemon:
                     if not self._consume_rollover_event(ev, rollover_keys):
                         return False, rollover_keys, False
 
-        # 3. If a rollover letter is still physically down, give it a tiny ~45ms window
-        #    so we can grab cleanly; if still down (150 WPM continuous rollover), proceed
-        #    WITHOUT grabbing rather than aborting and leaving text undeleted!
         if self._held_keys and not (self._held_keys & NON_SHIFT_MODIFIERS):
             deadline = time.monotonic() + 0.045
             while self._held_keys and time.monotonic() < deadline:
@@ -235,39 +285,31 @@ class AutoSwitchDaemon:
                     if not self._consume_rollover_event(ev, rollover_keys):
                         return False, rollover_keys, False
 
-        # 4. Brief pre-delete settle so Mutter/IBus finishes delivering trigger + rollover
-        #    to the focused app before our first Backspace arrives
         settle_s = max(0.0, self.config.pre_delete_settle_ms / 1000.0)
         if settle_s > 0:
             settle_end = time.monotonic() + settle_s
             while time.monotonic() < settle_end:
-                events = self.monitor.read_nonblocking()
-                for ev in events:
+                for ev in self.monitor.read_nonblocking():
                     if not self._consume_rollover_event(ev, rollover_keys):
                         return False, rollover_keys, False
                 time.sleep(min(0.003, max(0.0, settle_end - time.monotonic())))
 
-        # Final non-blocking drain right before grabbing/deleting
         for ev in self.monitor.read_nonblocking():
             if not self._consume_rollover_event(ev, rollover_keys):
                 return False, rollover_keys, False
 
-        # Never inject while Shift/Ctrl/Alt/Super is still physically held
         if self._held_shift or self._held_mods:
             return False, rollover_keys, False
 
-        can_grab = not bool(self._held_keys)
-        return True, rollover_keys, can_grab
+        return True, rollover_keys, not bool(self._held_keys)
 
-    def _perform_replace(
+    def _perform_replace_passive(
         self,
         keys: List[KeyStroke],
         trigger: Optional[KeyStroke],
         target_layout: str,
         pending_batch: Optional[Deque[RawKeyEvent]] = None,
     ) -> Tuple[bool, List[KeyStroke]]:
-        """Atomically delete mistyped chars (+ any rollover chars), switch GNOME layout,
-        and replay keys + rollover keys + any keys typed during the grab."""
         if self.vkbd is None:
             return False, []
 
@@ -275,7 +317,6 @@ class AutoSwitchDaemon:
             trigger, pending_batch
         )
         if not ok_to_proceed:
-            log.debug("Skipped switch: aborted during pre-switch settle")
             return False, []
 
         grabbed_events: List[RawKeyEvent] = []
@@ -292,7 +333,6 @@ class AutoSwitchDaemon:
             self.monitor.grab_keyboards()
         try:
             _pump_grabbed()
-            # Drain any last event that arrived just before grab took effect
             if can_grab and grabbed_events:
                 pre_grab = list(grabbed_events)
                 grabbed_events.clear()
@@ -328,7 +368,6 @@ class AutoSwitchDaemon:
             if can_grab:
                 self.monitor.ungrab_keyboards()
 
-        # Replay any physical keys typed DURING the ~50ms grab, now cleanly in the NEW layout!
         trailing_keys: List[KeyStroke] = list(rollover_keys)
         if grabbed_events:
             grab_shift: Set[int] = set()
@@ -369,8 +408,11 @@ class AutoSwitchDaemon:
         prior_chain = list(self._word_chain)
         self._word_buf.clear()
         self._buf_poisoned = False
+        self._poison_bs_count = 0
+        is_enter = is_enter_key(trigger.code)
 
         if poisoned or not keys:
+            self._forward(trigger.code, 1)
             self._last_completed = None
             self._word_chain.clear()
             self._last_auto = None
@@ -378,6 +420,9 @@ class AutoSwitchDaemon:
 
         current_layout = self.layout_mgr.get_current_layout()
         if not current_layout:
+            self._forward(trigger.code, 1)
+            if is_enter:
+                self._word_chain.clear()
             return
 
         now = time.monotonic()
@@ -393,19 +438,15 @@ class AutoSwitchDaemon:
         self._last_completed = completed
         self._last_auto = None
 
-        if not self.enabled:
-            self._word_chain.clear()
-            return
-        if self.monitor.is_capslock_on():
-            log.debug("CapsLock is ON; skipping auto-switch for %r", rendered)
+        if not self.enabled or self.monitor.is_capslock_on():
+            self._forward(trigger.code, 1)
             self._word_chain.clear()
             return
 
         gnome_sources = self.layout_mgr.get_sources()
         available = [l for l in gnome_sources if l in self.config.layouts]
 
-        # Count recent uninterrupted words in the current layout that are NOT ambiguous
-        # prefix words (Bayesian sentence-continuity context)
+        # Bayesian sentence-continuity context
         other_layouts = [l for l in available if l != current_layout]
         context_words = 0
         ref_ctx_time = now
@@ -426,6 +467,7 @@ class AutoSwitchDaemon:
         )
         if decision is None:
             log.debug("Keep [%s]: %r", current_layout, rendered)
+            self._forward(trigger.code, 1)
             if completed.back_correctable:
                 self._word_chain.append(completed)
             else:
@@ -433,8 +475,6 @@ class AutoSwitchDaemon:
             return
 
         # Walk backward across up to 3 uninterrupted Space-separated prefix words
-        # (e.g. 'ן ךםםלד' -> 'i looks', 'דם ן איןמל' -> 'so i think', 'fi cxsr' -> 'כן בסדר'),
-        # stopping immediately at any genuine bilingual word (e.g. 'על' before 'github').
         prefix_words: List[CompletedWord] = []
         ref_time = now
         for prev_word in reversed(prior_chain):
@@ -479,9 +519,15 @@ class AutoSwitchDaemon:
             from_text,
             to_text,
         )
-        ok, trailing_keys = self._perform_replace(
-            replace_keys, trigger, decision.to_layout, pending_batch=pending_batch
-        )
+
+        if self._passthrough:
+            ok = self._perform_replace_passthrough(replace_keys, trigger, decision.to_layout)
+            trailing_keys: List[KeyStroke] = []
+        else:
+            ok, trailing_keys = self._perform_replace_passive(
+                replace_keys, trigger, decision.to_layout, pending_batch=pending_batch
+            )
+
         if trailing_keys:
             for ks in trailing_keys:
                 if ks.code in PRINTABLE_KEYS and not is_universal_trigger(ks.code, ks.shift):
@@ -526,7 +572,6 @@ class AutoSwitchDaemon:
 
     def _notify(self, message: str) -> None:
         if not self._owns_vkbd:
-            # Skip desktop notifications during simulated unit tests
             return
         notify_bin = shutil.which("notify-send")
         if notify_bin:
@@ -570,12 +615,15 @@ class AutoSwitchDaemon:
         val = ev.value
         self._update_key_state(ev)
 
+        # Mouse button press clears buffer (pointer devices are never grabbed)
         if code in MOUSE_BUTTONS:
             if val == 1:
                 self._clear_buffer(clear_history=True)
             return
 
+        # Shift keys: always forward, track double-tap Right Shift
         if code in SHIFT_KEYS:
+            self._forward(code, val)
             if val == 1:
                 if code == KEY_RIGHTSHIFT and not self._held_mods:
                     self._rshift_down_at = time.monotonic()
@@ -606,29 +654,51 @@ class AutoSwitchDaemon:
         if val == 1:
             self._rshift_clean = False
 
+        # Non-Shift modifiers (Ctrl, Alt, Super): always forward
         if code in NON_SHIFT_MODIFIERS:
+            self._forward(code, val)
             return
 
+        # Any key release: always forward
         if val == 0:
+            self._forward(code, 0)
             return
 
+        # Shortcut (Ctrl/Alt/Super held): always forward and clear buffer
         if self._held_mods:
+            self._forward(code, val)
             self._clear_buffer(clear_history=True)
             return
 
+        shift = bool(self._held_shift)
+
+        # Word-ending triggers: Space, '!', '?' — and in pass-through mode ALSO Enter!
+        is_trigger = is_universal_trigger(code, shift) or (
+            self._passthrough and is_enter_key(code)
+        )
+        if is_trigger:
+            if val == 1:
+                self._on_word_boundary(KeyStroke(code, shift), pending_batch=pending_batch)
+            else:
+                self._forward(code, val)
+                self._clear_buffer(clear_history=True)
+            return
+
+        # Navigation / control keys: forward and clear buffer
         if code in RESET_KEYS:
+            self._forward(code, val)
             self._clear_buffer(clear_history=True)
             return
 
+        # Backspace: forward and keep word buffer / chain in sync
         if code == KEY_BACKSPACE:
+            self._forward(code, val)
             self._last_auto = None
             self._last_completed = None
             if self._word_buf:
                 self._word_buf.pop()
             elif self._word_chain:
-                # Backspace deleted the trailing Space of the previous word; restore it
                 prev = self._word_chain.pop()
-                # Keep only the final word segment after any internal Space
                 last_space = -1
                 for idx, ks in enumerate(prev.keys):
                     if ks.code == KEY_SPACE:
@@ -642,20 +712,11 @@ class AutoSwitchDaemon:
                 self._last_bs_time = time.monotonic()
             return
 
-        shift = bool(self._held_shift)
-
-        if is_universal_trigger(code, shift):
-            if val == 1:
-                self._on_word_boundary(KeyStroke(code, shift), pending_batch=pending_batch)
-            else:
-                self._clear_buffer(clear_history=True)
-            return
-
+        # Printable character: forward and record in buffer
         if code in PRINTABLE_KEYS:
+            self._forward(code, val)
             self._last_auto = None
             if self._buf_poisoned and not self._word_buf:
-                # If the user cleared text via repeated/held Backspace or paused after
-                # backspacing before starting a new sentence, treat this as a fresh word.
                 if (
                     self._poison_bs_count >= 4
                     or (time.monotonic() - self._last_bs_time) >= 0.45
@@ -669,8 +730,10 @@ class AutoSwitchDaemon:
                     self._buf_poisoned = True
             return
 
+        # Any other key (F1-F12, media, volume, brightness, CapsLock, etc.): pass straight through
+        self._forward(code, val)
+
     def process_events(self, events: List[RawKeyEvent]) -> None:
-        """Process a batch of raw input events while preserving intra-batch rollover."""
         pending = deque(events)
         while pending:
             ev = pending.popleft()
@@ -727,6 +790,7 @@ class AutoSwitchDaemon:
             "current_layout": self.layout_mgr.get_current_layout(),
             "gnome_sources": self.layout_mgr.get_sources(),
             "switch_method": self.layout_mgr.preferred_switch_method(),
+            "mode": "passthrough" if self._passthrough else "passive",
             "model": self.detector.model_info,
             "keyboards": [d.name for d in self.monitor.keyboards],
             "pointers": [d.name for d in self.monitor.pointers],
@@ -756,7 +820,8 @@ class AutoSwitchDaemon:
         signal.signal(signal.SIGTERM, _stop)
 
         log.info(
-            "autoswitch started | layout=%s | sources=%s | switch=%s | model=%s | keyboards=%s",
+            "autoswitch started | mode=%s | layout=%s | sources=%s | switch=%s | model=%s | keyboards=%s",
+            "passthrough" if self._passthrough else "passive",
             self.layout_mgr.get_current_layout(),
             self.layout_mgr.get_sources(),
             self.layout_mgr.preferred_switch_method(),
