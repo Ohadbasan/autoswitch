@@ -271,6 +271,10 @@ class TestDetector(unittest.TestCase):
             ("swtiched", "us", "switched"),
             ("hadnle", "us", "handle"),
             ("isntructions", "us", "instructions"),
+            ("tailsacle", "us", "tailscale"),
+            ("autoswtich", "us", "autoswitch"),
+            ("wiregaurd", "us", "wireguard"),
+            ("typescirpt", "us", "typescript"),
             ("thhe", "us", "the"),
             ("helllo", "us", "hello"),
             ("guaranteee", "us", "guarantee"),
@@ -298,7 +302,7 @@ class TestDetector(unittest.TestCase):
         # Must NEVER touch valid words, slang, elongations, tech tokens, names, or code
         must_keep = [
             ("nooo", "us"), ("sooo", "us"), ("oof", "us"), ("form", "us"), ("thee", "us"),
-            ("autoswitch", "us"), ("opencode", "us"), ("kubectl", "us"), ("uriva", "us"),
+            ("autoswitch", "us"), ("opencode", "us"), ("tailscale", "us"), ("alacritty", "us"), ("kubectl", "us"), ("uriva", "us"),
             ("grok", "us"), ("plz", "us"), ("tbh", "us"), ("ctrl", "us"), ("HTTP", "us"),
             ("myVar", "us"), ("foo", "us"), ("שלוםםם", "il"), ("חחחח", "il"), ("סבבה", "il"),
             ("וואלה", "il"), ("אורי", "il"), ("לשום", "il"),

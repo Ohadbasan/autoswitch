@@ -98,6 +98,26 @@ def _is_clean_script_token(core: str, lang: str) -> bool:
     return True
 
 
+def _compound_zipf(word: str, lang: str) -> float:
+    """Estimate Zipf strength for an OOV two-word English compound (e.g. 'tailscale' = 'tail'+'scale',
+    'autoswitch' = 'auto'+'switch', 'wireguard' = 'wire'+'guard', 'opencode' = 'open'+'code').
+    Requires both halves to be length >= 3 and attested at Zipf >= 3.8."""
+    if lang != "en" or len(word) < 6:
+        return 0.0
+    best = 0.0
+    for i in range(3, len(word) - 2):
+        z1 = float(wordfreq.zipf_frequency(word[:i], lang))
+        if z1 < 3.8:
+            continue
+        z2 = float(wordfreq.zipf_frequency(word[i:], lang))
+        if z2 < 3.8:
+            continue
+        score = min(z1, z2) - 0.3
+        if score > best:
+            best = score
+    return best
+
+
 def _is_camel_case(text: str) -> bool:
     """Skip programming identifiers like camelCase or getElementById."""
     if len(text) < 3 or text.islower() or text.isupper():
@@ -597,7 +617,10 @@ class LanguageDetector:
 
         cur_z = float(wordfreq.zipf_frequency(low, lang))
         # Never touch real words (even informal slang like 'oof'=3.15, 'thee'=4.3, 'form'=5.4)
+        # or valid two-word compounds like 'tailscale', 'autoswitch', 'wireguard', 'opencode'
         if cur_z >= 3.05:
+            return None
+        if cur_z == 0.0 and _compound_zipf(low, lang) >= 3.5:
             return None
 
         # Candidate set 1: single-char repetition (dedup) & adjacent-char swap
@@ -630,6 +653,7 @@ class LanguageDetector:
             min_gap: float,
             min_z_over_cur: float,
             min_dlm: float,
+            allow_compound: bool = False,
         ) -> Optional[Tuple[str, float, float]]:
             nonlocal cur_lm
             if not cands:
@@ -637,6 +661,10 @@ class LanguageDetector:
             scored: List[Tuple[float, str]] = []
             for c in cands:
                 z = float(wordfreq.zipf_frequency(c, lang))
+                if allow_compound and cur_z == 0.0 and len(c) >= 6:
+                    cz = _compound_zipf(c, lang)
+                    if cz > z and cz >= 3.5:
+                        z = cz
                 if z >= min_z:
                     scored.append((z, c))
             if not scored:
@@ -667,7 +695,14 @@ class LanguageDetector:
 
         # Prefer repetition/swap first (highest precision), then omission
         kind = ""
-        picked = _pick(cands_rep | cands_swap, min_z_rs, 1.0, min_z_over_rs, min_dlm_rs)
+        picked = _pick(
+            cands_rep | cands_swap,
+            min_z_rs,
+            1.0,
+            min_z_over_rs,
+            min_dlm_rs,
+            allow_compound=True,
+        )
         if picked is not None:
             kind = "repeat" if picked[0] in cands_rep else "swap"
         elif cands_omit:
