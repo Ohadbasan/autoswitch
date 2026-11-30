@@ -273,12 +273,16 @@ def is_enter_key(code: int) -> bool:
 
 
 def is_layout_sensitive_key(code: int, from_layout: str, to_layout: str = "us") -> bool:
-    """Return True if pressing `code` produces a different character in `from_layout` vs `to_layout`."""
+    """Return True if pressing `code` produces a different unshifted character in `from_layout` vs `to_layout`."""
     src_map = LAYOUTS.get(from_layout)
     dst_map = LAYOUTS.get(to_layout)
     if not src_map or not dst_map:
         return False
-    return src_map.get(code) != dst_map.get(code)
+    src_pair = src_map.get(code)
+    dst_pair = dst_map.get(code)
+    if not src_pair or not dst_pair:
+        return False
+    return src_pair[0] != dst_pair[0]
 
 
 def string_to_keystrokes(text: str, layout: str) -> Optional[List[KeyStroke]]:
