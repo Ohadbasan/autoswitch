@@ -320,6 +320,12 @@
         border-radius: 1rem;
         overflow: hidden;
         background: #ffffff;
+        transition: border-color 0.25s ease, box-shadow 0.25s ease;
+      }
+
+      .install-card.highlight {
+        border-color: #0a0a0a;
+        box-shadow: 0 0 0 3px rgba(10, 10, 10, 0.08);
       }
 
       .os-tabs {
@@ -443,7 +449,9 @@
                 <path d="M7 7h10v10" />
               </svg>
             </a>
-            <a class="btn-secondary" href="#install">Install</a>
+            <button id="hero-copy-btn" class="btn-secondary" type="button">
+              <span id="hero-copy-label">Copy install</span>
+            </button>
           </div>
         </section>
 
@@ -519,6 +527,9 @@
       const cmdEl = document.getElementById("install-cmd");
       const noteEl = document.getElementById("install-note");
       const copyBtn = document.getElementById("copy-btn");
+      const heroCopyBtn = document.getElementById("hero-copy-btn");
+      const heroCopyLabel = document.getElementById("hero-copy-label");
+      const installCard = document.getElementById("install");
       const tabs = document.querySelectorAll(".os-tab");
       let activeOs = "linux";
 
@@ -539,16 +550,29 @@
         cmdEl.textContent = INSTALL_COMMANDS[os].cmd;
         noteEl.textContent = INSTALL_COMMANDS[os].note;
         copyBtn.textContent = "Copy";
+        heroCopyLabel.textContent = "Copy install";
+      }
+
+      async function copyInstallCommand(fromHero) {
+        try {
+          await navigator.clipboard.writeText(INSTALL_COMMANDS[activeOs].cmd);
+        } catch {}
+        copyBtn.textContent = "Copied";
+        heroCopyLabel.textContent = "Copied ✓";
+        installCard.classList.add("highlight");
+        if (fromHero) {
+          installCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        setTimeout(() => {
+          copyBtn.textContent = "Copy";
+          heroCopyLabel.textContent = "Copy install";
+          installCard.classList.remove("highlight");
+        }, 1600);
       }
 
       tabs.forEach((t) => t.addEventListener("click", () => selectOs(t.dataset.os)));
-      copyBtn.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(INSTALL_COMMANDS[activeOs].cmd);
-          copyBtn.textContent = "Copied";
-          setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
-        } catch {}
-      });
+      copyBtn.addEventListener("click", () => copyInstallCommand(false));
+      heroCopyBtn.addEventListener("click", () => copyInstallCommand(true));
       selectOs(detectOs());
 
       // Animated live typing demo
