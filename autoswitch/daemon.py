@@ -482,6 +482,11 @@ class AutoSwitchDaemon:
         if ok:
             if decision.from_layout == "il" or decision.to_layout == "il":
                 self._last_il_time = now
+            if decision.to_layout == "us" and "'" in decision.to_text:
+                if decision.to_text.startswith("'") and not decision.to_text.endswith("'"):
+                    self._open_single_quote = True
+                elif decision.to_text.endswith("'"):
+                    self._open_single_quote = False
             self._switch_count += 1
             self._recent_switches.appendleft(
                 {
@@ -1017,6 +1022,11 @@ class AutoSwitchDaemon:
         if ok:
             if decision.from_layout == "il" or decision.to_layout == "il":
                 self._last_il_time = now
+            if decision.to_layout == "us" and "'" in decision.to_text:
+                if decision.to_text.startswith("'") and not decision.to_text.endswith("'"):
+                    self._open_single_quote = True
+                elif decision.to_text.endswith("'"):
+                    self._open_single_quote = False
             self._switch_count += 1
             rec = AutoSwitchRecord(
                 keys=replace_keys,

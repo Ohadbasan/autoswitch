@@ -35,7 +35,8 @@ LEADING_SIGILS = frozenset({"@", "#"})
 
 # Natural outer punctuation per layout (used only to extract clean token for wordfreq lookup;
 # the neural CharGRU always scores the full raw string including all punctuation & casing)
-_OUTER_LEAD = set('(["{')
+_OUTER_LEAD_US = set('(["{\'')
+_OUTER_LEAD_IL = set('(["{')
 _OUTER_TRAIL_US = set('.,!?;:)]}"\'')
 _OUTER_TRAIL_IL = set('.,!?;:)]}"')
 
@@ -70,10 +71,11 @@ class TypoDecision:
 
 
 def _strip_outer_punct(text: str, layout: str) -> str:
+    lead = _OUTER_LEAD_US if layout == "us" else _OUTER_LEAD_IL
     trail = _OUTER_TRAIL_US if layout == "us" else _OUTER_TRAIL_IL
     start = 0
     end = len(text)
-    while start < end and text[start] in _OUTER_LEAD:
+    while start < end and text[start] in lead:
         start += 1
     while end > start and text[end - 1] in trail:
         end -= 1
