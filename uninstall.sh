@@ -26,6 +26,11 @@ if [[ "${OS}" == "Linux" ]]; then
 fi
 
 echo "==> Removing CLI wrapper and runtime socket"
+for candidate in /opt/homebrew/bin/autoswitch /usr/local/bin/autoswitch; do
+  if [[ -L "${candidate}" && "$(readlink "${candidate}")" == "${HOME}/.local/bin/autoswitch" ]]; then
+    rm -f "${candidate}"
+  fi
+done
 rm -f "${HOME}/.local/bin/autoswitch"
 rm -f "${XDG_RUNTIME_DIR:-/tmp/autoswitch-$(id -u)}/autoswitch.sock"
 

@@ -87,7 +87,7 @@ def _cmd_status(_args: argparse.Namespace) -> int:
         return 1
     state = "ACTIVE" if resp["enabled"] else "PAUSED"
     print(f"Status:       {state} (pid {resp['pid']}, uptime {resp['uptime_s']}s)")
-    print(f"Layout:       {resp['current_layout']} (GNOME sources: {', '.join(resp['gnome_sources'])})")
+    print(f"Layout:       {resp['current_layout']} (sources: {', '.join(resp['gnome_sources'])})")
     print(f"Switch key:   {resp['switch_method']}")
     print(f"Model:        {resp.get('model', 'unknown')}")
     print(f"Keyboards:    {', '.join(resp['keyboards']) or 'none'}")
@@ -121,6 +121,13 @@ def _cmd_ignore(args: argparse.Namespace) -> int:
 
 
 def _cmd_systemd(action: str) -> int:
+    if not sys.platform.startswith("linux"):
+        print(
+            f"'autoswitch {action}' manages the Linux systemd service.\n"
+            "On macOS/Windows, run in the foreground with: autoswitch run",
+            file=sys.stderr,
+        )
+        return 1
     if action == "logs":
         return subprocess.call(["journalctl", "--user", "-u", "autoswitch.service", "-f", "-n", "40"])
     rc = subprocess.call(["systemctl", "--user", action, "autoswitch.service"])

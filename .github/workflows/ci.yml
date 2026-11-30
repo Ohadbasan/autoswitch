@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run install.sh on macOS
+        run: ./install.sh
+
+      - name: Verify autoswitch CLI is on PATH and works
+        run: |
+          command -v autoswitch
+          autoswitch test "akuo gkho"
+          autoswitch test "יקךךם"
+
+      - name: Run unit tests via installed venv
+        run: .runtime-venv/bin/python -m unittest discover -s tests -v
+
+      - name: Probe real macOS Carbon TIS & CoreGraphics bindings
+        run: |
+          .runtime-venv/bin/python - <<'PY'
+          import sys
+          assert sys.platform == "darwin"
+          from autoswitch.platform_mac import (
+              MacLayoutManager,
+              MacInputMonitor,
+              MacVirtualKeyboard,
+              _carbon,
+              _cf,
+              _cfstring_to_py,
+              kTISPropertyInputSourceID,
+          )
+          lm = MacLayoutManager()
+          cur = lm.get_current_layout()
+          sources = lm.get_sources()
+          print("Current layout:", cur)
+          print("Detected sources:", sources)
+          assert cur is not None, "Expected non-None current layout on macOS"
+          assert len(sources) >= 1, "Expected at least 1 keyboard source on macOS"
+
+          vk = MacVirtualKeyboard(key_delay_ms=0.0)
+          vk.close()
+
+          mon = MacInputMonitor()
+          print("Keyboards:", mon.keyboards)
+          print("Permission errors (expected on headless CI):", mon.permission_errors)
+          print("CapsLock:", mon.is_capslock_on())
+          events, ready = mon.poll(timeout=0.05)
+          assert events == [] and ready == []
+          mon.close()
+          print("macOS backend probe OK!")
+          PY
+
+      - name: Run uninstall.sh --purge and verify clean removal
+        run: |
+          ./uninstall.sh --purge
+          test ! -e "$HOME/.local/bin/autoswitch"
+          test ! -e "/opt/homebrew/bin/autoswitch"
+          test ! -d ".runtime-venv"
+          test ! -d "$HOME/.config/autoswitch"
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime deps & run tests
+        run: |
+          pip install numpy wordfreq
+          python -m unittest discover -s tests -v
+          bash -n install.sh
+          bash -n uninstall.sh
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime deps & run tests
+        run: |
+          pip install numpy wordfreq
+          python -m unittest discover -s tests -v
+          python -c "from autoswitch.platform_win import WindowsLayoutManager; lm = WindowsLayoutManager(); print('Win layout:', lm.get_current_layout(), 'sources:', lm.get_sources())"

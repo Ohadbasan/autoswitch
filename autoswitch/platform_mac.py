@@ -11,8 +11,9 @@
 from __future__ import annotations
 
 import ctypes
-import ctypes.util
+import os
 import queue
+import select
 import sys
 import threading
 import time
@@ -129,6 +130,9 @@ def parse_mac_input_source_id(source_id: str) -> Optional[str]:
     """Map macOS Carbon TIS input source IDs to XKB layout codes."""
     low = source_id.lower()
     if "hebrew" in low:
+        # Phonetic Hebrew-QWERTY uses a different keymap than standard Israeli layout
+        if "qwerty" in low:
+            return None
         return "il"
     if any(k in low for k in (".us", ".abc", "british", "australian", "canadian", "english")):
         return "us"
@@ -149,6 +153,8 @@ if sys.platform == "darwin":
     kCGEventLeftMouseDown = 1
     kCGEventRightMouseDown = 3
     kCGEventOtherMouseDown = 25
+    kCGEventTapDisabledByTimeout = 0xFFFFFFFE
+    kCGEventTapDisabledByUserInput = 0xFFFFFFFF
     kCGKeyboardEventKeycode = 9
     kCGEventSourceUserData = 42
     kCGEventFlagMaskAlphaShift = 1 << 16
@@ -160,6 +166,10 @@ if sys.platform == "darwin":
 
     # CoreFoundation helpers
     _cf.CFRelease.argtypes = [ctypes.c_void_p]
+    _cf.CFEqual.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    _cf.CFEqual.restype = ctypes.c_bool
+    _cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
+    _cf.CFBooleanGetValue.restype = ctypes.c_bool
     _cf.CFArrayGetCount.argtypes = [ctypes.c_void_p]
     _cf.CFArrayGetCount.restype = ctypes.c_long
     _cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
@@ -168,11 +178,14 @@ if sys.platform == "darwin":
     _cf.CFStringGetCString.restype = ctypes.c_bool
     _cf.CFRunLoopGetCurrent.restype = ctypes.c_void_p
     _cf.CFRunLoopRun.restype = None
+    _cf.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
+    _cf.CFRunLoopRunInMode.restype = ctypes.c_int32
     _cf.CFRunLoopStop.argtypes = [ctypes.c_void_p]
     _cf.CFRunLoopAddSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     _cf.CFMachPortCreateRunLoopSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long]
     _cf.CFMachPortCreateRunLoopSource.restype = ctypes.c_void_p
     kCFRunLoopCommonModes = ctypes.c_void_p.in_dll(_cf, "kCFRunLoopCommonModes")
+    kCFRunLoopDefaultMode = ctypes.c_void_p.in_dll(_cf, "kCFRunLoopDefaultMode")
 
     # Carbon TIS helpers
     _carbon.TISCopyCurrentKeyboardInputSource.restype = ctypes.c_void_p
@@ -183,6 +196,11 @@ if sys.platform == "darwin":
     _carbon.TISSelectInputSource.argtypes = [ctypes.c_void_p]
     _carbon.TISSelectInputSource.restype = ctypes.c_int32
     kTISPropertyInputSourceID = ctypes.c_void_p.in_dll(_carbon, "kTISPropertyInputSourceID")
+    kTISPropertyInputSourceCategory = ctypes.c_void_p.in_dll(_carbon, "kTISPropertyInputSourceCategory")
+    kTISCategoryKeyboardInputSource = ctypes.c_void_p.in_dll(_carbon, "kTISCategoryKeyboardInputSource")
+    kTISPropertyInputSourceIsSelectCapable = ctypes.c_void_p.in_dll(
+        _carbon, "kTISPropertyInputSourceIsSelectCapable"
+    )
 
     # CoreGraphics helpers
     CGEventTapCallBack = ctypes.CFUNCTYPE(
@@ -213,10 +231,24 @@ if sys.platform == "darwin":
             return buf.value.decode("utf-8", errors="replace")
         return ""
 
+    def _pump_main_runloop() -> None:
+        # Process any pending distributed notifications so Carbon TIS reflects live layout changes
+        _cf.CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, True)
+
+    def _is_selectable_keyboard_source(src: int) -> bool:
+        cat = _carbon.TISGetInputSourceProperty(src, kTISPropertyInputSourceCategory)
+        if not cat or not _cf.CFEqual(cat, kTISCategoryKeyboardInputSource):
+            return False
+        sel = _carbon.TISGetInputSourceProperty(src, kTISPropertyInputSourceIsSelectCapable)
+        if not sel or not _cf.CFBooleanGetValue(sel):
+            return False
+        return True
+
     class MacLayoutManager:
         """Tracks and switches macOS keyboard input sources via Carbon TIS."""
 
         def get_current_layout(self) -> Optional[str]:
+            _pump_main_runloop()
             src = _carbon.TISCopyCurrentKeyboardInputSource()
             if not src:
                 return None
@@ -227,6 +259,7 @@ if sys.platform == "darwin":
                 _cf.CFRelease(src)
 
         def get_sources(self) -> List[str]:
+            _pump_main_runloop()
             arr = _carbon.TISCreateInputSourceList(None, False)
             if not arr:
                 return []
@@ -235,6 +268,8 @@ if sys.platform == "darwin":
                 n = _cf.CFArrayGetCount(arr)
                 for i in range(n):
                     src = _cf.CFArrayGetValueAtIndex(arr, i)
+                    if not _is_selectable_keyboard_source(src):
+                        continue
                     prop = _carbon.TISGetInputSourceProperty(src, kTISPropertyInputSourceID)
                     code = parse_mac_input_source_id(_cfstring_to_py(prop))
                     if code and code not in out:
@@ -264,6 +299,8 @@ if sys.platform == "darwin":
                 n = _cf.CFArrayGetCount(arr)
                 for i in range(n):
                     src = _cf.CFArrayGetValueAtIndex(arr, i)
+                    if not _is_selectable_keyboard_source(src):
+                        continue
                     prop = _carbon.TISGetInputSourceProperty(src, kTISPropertyInputSourceID)
                     if parse_mac_input_source_id(_cfstring_to_py(prop)) == target_layout:
                         if _carbon.TISSelectInputSource(src) == 0:
@@ -289,6 +326,9 @@ if sys.platform == "darwin":
 
         def __init__(self) -> None:
             self._queue: "queue.Queue[RawKeyEvent]" = queue.Queue()
+            self._wake_r, self._wake_w = os.pipe()
+            os.set_blocking(self._wake_r, False)
+            os.set_blocking(self._wake_w, False)
             self._runloop: Optional[int] = None
             self._tap_failed = False
             self.permission_errors: List[str] = []
@@ -296,6 +336,20 @@ if sys.platform == "darwin":
             self._thread = threading.Thread(target=self._run_tap, daemon=True)
             self._thread.start()
             self._ready.wait(timeout=2.0)
+
+        def _enqueue(self, ev: RawKeyEvent) -> None:
+            self._queue.put(ev)
+            try:
+                os.write(self._wake_w, b"\x01")
+            except OSError:
+                pass
+
+        def _drain_wake_pipe(self) -> None:
+            try:
+                while os.read(self._wake_r, 4096):
+                    pass
+            except OSError:
+                pass
 
         def _run_tap(self) -> None:
             mask = (
@@ -316,8 +370,13 @@ if sys.platform == "darwin":
                 KEY_LEFTMETA: kCGEventFlagMaskCommand,
                 KEY_RIGHTMETA: kCGEventFlagMaskCommand,
             }
+            tap_ref: List[Optional[int]] = [None]
 
             def _cb(_proxy, etype, event, _refcon):
+                if etype in (kCGEventTapDisabledByTimeout, kCGEventTapDisabledByUserInput):
+                    if tap_ref[0]:
+                        _cg.CGEventTapEnable(tap_ref[0], True)
+                    return event
                 if _cg.CGEventGetIntegerValueField(event, kCGEventSourceUserData) == AUTOSWITCH_MAGIC:
                     return event
                 now = time.monotonic()
@@ -327,7 +386,7 @@ if sys.platform == "darwin":
                         kCGEventRightMouseDown: BTN_RIGHT,
                         kCGEventOtherMouseDown: BTN_MIDDLE,
                     }[etype]
-                    self._queue.put(RawKeyEvent(btn, 1, True, "MacMouse", now))
+                    self._enqueue(RawKeyEvent(btn, 1, True, "MacMouse", now))
                     return event
 
                 mac_code = int(_cg.CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode))
@@ -335,15 +394,15 @@ if sys.platform == "darwin":
                 if ev_code is None:
                     return event
                 if etype == kCGEventKeyDown:
-                    self._queue.put(RawKeyEvent(ev_code, 1, False, "MacKeyboard", now))
+                    self._enqueue(RawKeyEvent(ev_code, 1, False, "MacKeyboard", now))
                 elif etype == kCGEventKeyUp:
-                    self._queue.put(RawKeyEvent(ev_code, 0, False, "MacKeyboard", now))
+                    self._enqueue(RawKeyEvent(ev_code, 0, False, "MacKeyboard", now))
                 elif etype == kCGEventFlagsChanged:
                     flag_bit = mod_mask_by_key.get(ev_code)
                     if flag_bit is not None:
                         flags = int(_cg.CGEventGetFlags(event))
                         val = 1 if (flags & flag_bit) else 0
-                        self._queue.put(RawKeyEvent(ev_code, val, False, "MacKeyboard", now))
+                        self._enqueue(RawKeyEvent(ev_code, val, False, "MacKeyboard", now))
                 return event
 
             cb = CGEventTapCallBack(_cb)
@@ -363,6 +422,7 @@ if sys.platform == "darwin":
                 self._ready.set()
                 return
 
+            tap_ref[0] = tap
             src = _cf.CFMachPortCreateRunLoopSource(None, tap, 0)
             self._runloop = _cf.CFRunLoopGetCurrent()
             _cf.CFRunLoopAddSource(self._runloop, src, kCFRunLoopCommonModes)
@@ -396,6 +456,7 @@ if sys.platform == "darwin":
             return bool(flags & kCGEventFlagMaskAlphaShift)
 
         def read_nonblocking(self) -> List[RawKeyEvent]:
+            self._drain_wake_pipe()
             out: List[RawKeyEvent] = []
             while True:
                 try:
@@ -405,20 +466,39 @@ if sys.platform == "darwin":
             return out
 
         def poll(self, extra_fds=None, timeout: float = 0.2) -> Tuple[List[RawKeyEvent], List[int]]:
+            extra_list = list(extra_fds) if extra_fds else []
             out = self.read_nonblocking()
             if out:
-                return out, []
+                ready_extra: List[int] = []
+                if extra_list:
+                    try:
+                        r, _, _ = select.select(extra_list, [], [], 0)
+                        ready_extra = [fd for fd in r if fd in extra_list]
+                    except OSError:
+                        pass
+                return out, ready_extra
+
+            watch = [self._wake_r] + extra_list
             try:
-                ev = self._queue.get(timeout=timeout)
-                out.append(ev)
-                out.extend(self.read_nonblocking())
-            except queue.Empty:
-                pass
-            return out, []
+                ready, _, _ = select.select(watch, [], [], timeout)
+            except (OSError, ValueError):
+                return [], []
+
+            out = self.read_nonblocking() if self._wake_r in ready else []
+            ready_extra = [fd for fd in ready if fd in extra_list]
+            return out, ready_extra
 
         def close(self) -> None:
             if self._runloop:
                 _cf.CFRunLoopStop(self._runloop)
+            for fd_attr in ("_wake_r", "_wake_w"):
+                fd = getattr(self, fd_attr, -1)
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    setattr(self, fd_attr, -1)
 
     class MacVirtualKeyboard:
         """macOS CGEventPost keyboard injector."""

@@ -591,6 +591,18 @@ class AutoSwitchDaemon:
                 )
             except OSError:
                 pass
+            return
+        osascript_bin = shutil.which("osascript")
+        if osascript_bin:
+            safe_msg = message.replace('"', "")
+            try:
+                subprocess.Popen(
+                    [osascript_bin, "-e", f'display notification "{safe_msg}" with title "autoswitch"'],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                pass
 
     def _toggle_enabled(self) -> None:
         self.enabled = not self.enabled
