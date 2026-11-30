@@ -408,19 +408,56 @@
         line-height: 1.45;
       }
 
-      .os-uninstall {
-        padding: 0.55rem 1rem 0.75rem;
+      .os-meta-row {
+        padding: 0.55rem 1rem;
         border-top: 1px solid #f5f5f5;
         font-size: 0.72rem;
         color: #737373;
         display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+      }
+
+      .os-meta-row:last-child {
+        padding-bottom: 0.7rem;
+      }
+
+      .os-meta-left {
+        display: flex;
         align-items: baseline;
         gap: 0.45rem;
         flex-wrap: wrap;
+        min-width: 0;
       }
 
-      .os-uninstall code {
+      .os-meta-label {
+        color: #737373;
+        min-width: 3.9rem;
+        flex-shrink: 0;
+      }
+
+      .os-meta-row code {
         color: #404040;
+        word-break: break-word;
+      }
+
+      .mini-copy-btn {
+        border: 0;
+        background: transparent;
+        color: #a3a3a3;
+        font-family: inherit;
+        font-size: 0.7rem;
+        cursor: pointer;
+        padding: 0.15rem 0.4rem;
+        border-radius: 5px;
+        flex-shrink: 0;
+        transition: color 0.15s ease, background 0.15s ease;
+      }
+
+      .mini-copy-btn:hover {
+        color: #0a0a0a;
+        background: #f5f5f5;
       }
 
       .features {
@@ -587,9 +624,19 @@
           </div>
           <pre id="install-cmd" class="cmd-pre mono"></pre>
           <div id="install-note" class="os-note"></div>
-          <div class="os-uninstall">
-            <span>Uninstall:</span>
-            <code id="install-uninstall" class="mono"></code>
+          <div class="os-meta-row">
+            <div class="os-meta-left">
+              <span class="os-meta-label">Update</span>
+              <code id="install-update" class="mono"></code>
+            </div>
+            <button id="copy-update-btn" class="mini-copy-btn" type="button">Copy</button>
+          </div>
+          <div class="os-meta-row">
+            <div class="os-meta-left">
+              <span class="os-meta-label">Uninstall</span>
+              <code id="install-uninstall" class="mono"></code>
+            </div>
+            <button id="copy-uninstall-btn" class="mini-copy-btn" type="button">Copy</button>
           </div>
         </section>
       </main>
@@ -611,24 +658,30 @@
         linux: {
           cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch && ./install.sh",
           note: "Ubuntu / GNOME Wayland (evdev + uinput + IBus). Installs systemd user service and udev rule, no logout needed.",
+          update: "cd autoswitch && git pull && autoswitch restart",
           uninstall: "cd autoswitch && ./uninstall.sh --purge",
         },
         mac: {
           cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch && ./install.sh\nautoswitch run",
           note: "Native CoreGraphics + Carbon TIS. Grant Accessibility to Terminal, click Quit & Reopen if prompted, then run `autoswitch run` again (keep Terminal open/minimized).",
+          update: "cd autoswitch && git pull && autoswitch run",
           uninstall: "cd autoswitch && ./uninstall.sh --purge",
         },
         windows: {
           cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch\npip install numpy wordfreq\npython -m autoswitch run",
           note: "Native Win32 hook + SendInput + direct HKL layout switch. No admin privileges required.",
-          uninstall: "Stop with Ctrl+C and delete the autoswitch folder",
+          update: "cd autoswitch && git pull && python -m autoswitch run",
+          uninstall: "rmdir /s /q autoswitch",
         },
       };
 
       const cmdEl = document.getElementById("install-cmd");
       const noteEl = document.getElementById("install-note");
+      const updateEl = document.getElementById("install-update");
       const uninstallEl = document.getElementById("install-uninstall");
       const copyBtn = document.getElementById("copy-btn");
+      const copyUpdateBtn = document.getElementById("copy-update-btn");
+      const copyUninstallBtn = document.getElementById("copy-uninstall-btn");
       const heroCopyBtn = document.getElementById("hero-copy-btn");
       const heroCopyLabel = document.getElementById("hero-copy-label");
       const installCard = document.getElementById("install");
@@ -651,9 +704,22 @@
         });
         cmdEl.textContent = INSTALL_COMMANDS[os].cmd;
         noteEl.textContent = INSTALL_COMMANDS[os].note;
+        updateEl.textContent = INSTALL_COMMANDS[os].update;
         uninstallEl.textContent = INSTALL_COMMANDS[os].uninstall;
         copyBtn.textContent = "Copy";
+        copyUpdateBtn.textContent = "Copy";
+        copyUninstallBtn.textContent = "Copy";
         heroCopyLabel.textContent = "Copy install";
+      }
+
+      async function copyText(text, btn) {
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch {}
+        btn.textContent = "Copied";
+        setTimeout(() => {
+          btn.textContent = "Copy";
+        }, 1400);
       }
 
       async function copyInstallCommand(fromHero) {
@@ -675,6 +741,8 @@
 
       tabs.forEach((t) => t.addEventListener("click", () => selectOs(t.dataset.os)));
       copyBtn.addEventListener("click", () => copyInstallCommand(false));
+      copyUpdateBtn.addEventListener("click", () => copyText(INSTALL_COMMANDS[activeOs].update, copyUpdateBtn));
+      copyUninstallBtn.addEventListener("click", () => copyText(INSTALL_COMMANDS[activeOs].uninstall, copyUninstallBtn));
       heroCopyBtn.addEventListener("click", () => copyInstallCommand(true));
       selectOs(detectOs());
 
