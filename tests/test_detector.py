@@ -127,6 +127,7 @@ class TestDetector(unittest.TestCase):
             "id", "ip", "db", "ui", "ux", "ai", "ml", "os", "io", "pr", "ci",
             "px", "ms", "kb", "mb", "gb", "gg", "ez", "op",
             # Code, CLI, URLs, numbers, camelCase, gibberish
+            "csv", "env",
             "myVar", "getElementById", "snake_case", "user@host.com",
             "-rf", "--help", "src/main.py", "file.py", "v2", "mp4", "utf8",
             "HTTP", "JSON", "README", "asdfgh", "qwerty", "foo", "bar",

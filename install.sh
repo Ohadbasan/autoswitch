@@ -78,4 +78,4 @@ fi
 
 echo ""
 echo "Try typing 'akuo ' in English layout or 'יקךךם ' in Hebrew layout."
-echo "Double-tap Right Shift to undo an auto-switch or manually convert the last word."
+echo "Double-tap Right Shift anytime to toggle autoswitch on or off."

@@ -429,33 +429,52 @@ class TestDaemonEndToEnd(unittest.TestCase):
         ])
         self.assertEqual(daemon3._word_buf, [])
 
-    def test_double_tap_right_shift_undo_and_manual(self) -> None:
-        desktop, daemon = self._make_daemon("us")
-        with patch("autoswitch.daemon.add_ignore_word") as mock_add_ignore:
-            self._type_word(desktop, daemon, "שלום", "il")
-            self.assertEqual(desktop.text, "שלום ")
-
-            # Double-tap Right Shift -> UNDOES 'שלום ' back to 'akuo ' and ignores 'akuo'
-            for _ in range(2):
-                daemon.process_events([
-                    desktop.physical_event(KEY_RIGHTSHIFT, 1),
-                    desktop.physical_event(KEY_RIGHTSHIFT, 0),
-                ])
-            self.assertEqual(desktop.text, "akuo ")
+    def test_mid_sentence_acronyms_do_not_false_trigger(self) -> None:
+        """Acronyms and abbreviations inside an English sentence ('make me a csv',
+        'set the env', 'install the sdk', 'I think tbh it works') must stay English."""
+        sentences = [
+            "make me a csv",
+            "set the env",
+            "install the sdk",
+            "I think tbh it works",
+        ]
+        for sent in sentences:
+            desktop, daemon = self._make_daemon("us")
+            for w in sent.split():
+                self._type_word(desktop, daemon, w, "us")
+            self.assertEqual(desktop.text, sent + " ", f"False switch in {sent!r}")
             self.assertEqual(desktop.layout, "us")
-            mock_add_ignore.assert_called_once_with("akuo")
+            self.assertEqual(desktop.switch_calls, 0)
 
-        # Manual convert mid-word (no Space yet)
-        desktop2, daemon2 = self._make_daemon("us")
-        self._type_word(desktop2, daemon2, "שלום", "il", trailing_space=False)
-        self.assertEqual(desktop2.text, "akuo")
+    def test_double_tap_right_shift_toggles_enabled(self) -> None:
+        desktop, daemon = self._make_daemon("us")
+        self.assertTrue(daemon.enabled)
+
+        # Double-tap Right Shift -> pauses autoswitch
         for _ in range(2):
-            daemon2.process_events([
-                desktop2.physical_event(KEY_RIGHTSHIFT, 1),
-                desktop2.physical_event(KEY_RIGHTSHIFT, 0),
+            daemon.process_events([
+                desktop.physical_event(KEY_RIGHTSHIFT, 1),
+                desktop.physical_event(KEY_RIGHTSHIFT, 0),
             ])
-        self.assertEqual(desktop2.text, "שלום")
-        self.assertEqual(desktop2.layout, "il")
+        self.assertFalse(daemon.enabled)
+
+        # While paused, mistyped words are NOT switched
+        self._type_word(desktop, daemon, "שלום", "il")
+        self.assertEqual(desktop.text, "akuo ")
+        self.assertEqual(desktop.layout, "us")
+
+        # Double-tap Right Shift again -> resumes autoswitch
+        for _ in range(2):
+            daemon.process_events([
+                desktop.physical_event(KEY_RIGHTSHIFT, 1),
+                desktop.physical_event(KEY_RIGHTSHIFT, 0),
+            ])
+        self.assertTrue(daemon.enabled)
+
+        # Now auto-switching works again
+        self._type_word(desktop, daemon, "שלום", "il")
+        self.assertEqual(desktop.text, "akuo שלום ")
+        self.assertEqual(desktop.layout, "il")
 
 
 if __name__ == "__main__":

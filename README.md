@@ -20,9 +20,7 @@ Never switch your keyboard language again.
   - **Linux (GNOME Wayland):** Native `evdev` + `uinput` + live `IBus` (with USB/Bluetooth keyboard hotplugging).
   - **macOS:** Native `CoreGraphics` `CGEventTap` + Carbon `TIS` direct input-source switching (`ctypes`, zero extra deps).
   - **Windows:** Native Win32 `WH_KEYBOARD_LL` + `SendInput` + direct `WM_INPUTLANGCHANGEREQUEST` (`ctypes`, zero extra deps).
-- **Double-tap Right Shift:**
-  - Right after an auto-switch: **undoes** it and adds the word to `~/.config/autoswitch/ignore.txt`.
-  - Otherwise: **manually converts** your current or previous word right in place.
+- **Double-tap Right Shift:** Instantly toggles `autoswitch` on / off (pause / resume, with a brief desktop notification on Linux).
 
 ## Install
 

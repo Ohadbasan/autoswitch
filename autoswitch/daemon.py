@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import signal
 import socket
+import subprocess
 import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Deque, List, Optional, Set, Tuple
 
-from .config import Config, add_ignore_word, control_socket_path
+from .config import Config, control_socket_path
 from .detector import LanguageDetector
 from .input_io import RawKeyEvent
 from .platform_factory import create_platform_backends
@@ -398,7 +400,27 @@ class AutoSwitchDaemon:
 
         gnome_sources = self.layout_mgr.get_sources()
         available = [l for l in gnome_sources if l in self.config.layouts]
-        decision = self.detector.detect(keys, current_layout, available)
+
+        # Count recent uninterrupted words in the current layout that are NOT ambiguous
+        # prefix words (Bayesian sentence-continuity context)
+        other_layouts = [l for l in available if l != current_layout]
+        context_words = 0
+        ref_ctx_time = now
+        for pw in reversed(prior_chain):
+            if pw.layout == current_layout and (ref_ctx_time - pw.timestamp) <= 10.0:
+                ambiguous = any(
+                    self.detector.should_back_correct(pw.keys, current_layout, ol)
+                    for ol in other_layouts
+                )
+                if not ambiguous:
+                    context_words += 1
+                ref_ctx_time = pw.timestamp
+            else:
+                break
+
+        decision = self.detector.detect(
+            keys, current_layout, available, context_words=context_words
+        )
         if decision is None:
             log.debug("Keep [%s]: %r", current_layout, rendered)
             if completed.back_correctable:
@@ -496,97 +518,42 @@ class AutoSwitchDaemon:
                 }
             )
 
+    def _notify(self, message: str) -> None:
+        if not self._owns_vkbd:
+            # Skip desktop notifications during simulated unit tests
+            return
+        notify_bin = shutil.which("notify-send")
+        if notify_bin:
+            try:
+                subprocess.Popen(
+                    [
+                        notify_bin,
+                        "-t",
+                        "1500",
+                        "-h",
+                        "string:x-canonical-private-synchronous:autoswitch",
+                        "autoswitch",
+                        message,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                pass
+
+    def _toggle_enabled(self) -> None:
+        self.enabled = not self.enabled
+        self.config.enabled = self.enabled
+        if self._owns_vkbd:
+            self.config.save()
+        self._clear_buffer(clear_history=True)
+        state = "Active" if self.enabled else "Paused"
+        log.info("Auto-switching %s (double-tap Right Shift)", state.upper())
+        self._notify(state)
+
     def _on_manual_hotkey(self) -> None:
-        """Double-tap Right Shift:
-        1) Right after an auto-switch -> UNDO it and add original word to ignore list.
-        2) Mid-word -> convert current word in place.
-        3) After completed word -> convert last completed word."""
-        now = time.monotonic()
-
-        # Case 1: Undo recent auto-switch
-        if self._last_auto is not None and (now - self._last_auto.timestamp) <= 12.0 and not self._word_buf:
-            rec = self._last_auto
-            self._last_auto = None
-            log.info(
-                "Undo auto-switch [%s -> %s]: %r -> %r (adding to ignore list)",
-                rec.to_layout,
-                rec.from_layout,
-                rec.to_text,
-                rec.from_text,
-            )
-            ok, _ = self._perform_replace(rec.keys, rec.trigger, rec.from_layout)
-            if ok:
-                # Ignore the triggering word (last whitespace-delimited token)
-                last_tok = rec.from_text.split()[-1] if rec.from_text.split() else rec.from_text
-                add_ignore_word(last_tok)
-                self.detector.reload_user_lists()
-                self._last_completed = CompletedWord(
-                    keys=rec.keys,
-                    trigger=rec.trigger,
-                    layout=rec.from_layout,
-                    text=rec.from_text,
-                    timestamp=time.monotonic(),
-                    back_correctable=False,
-                )
-            return
-
-        gnome_sources = [l for l in self.layout_mgr.get_sources() if l in self.config.layouts]
-        if len(gnome_sources) < 2:
-            return
-        current_layout = self.layout_mgr.get_current_layout()
-        if current_layout not in gnome_sources:
-            return
-        next_idx = (gnome_sources.index(current_layout) + 1) % len(gnome_sources)
-        target_layout = gnome_sources[next_idx]
-
-        # Case 2: Convert current in-progress word
-        if self._word_buf and not self._buf_poisoned:
-            keys = list(self._word_buf)
-            from_text = render_keystrokes(keys, current_layout)
-            to_text = render_keystrokes(keys, target_layout)
-            log.info("Manual switch [%s -> %s]: %r -> %r", current_layout, target_layout, from_text, to_text)
-            ok, _ = self._perform_replace(keys, None, target_layout)
-            if ok:
-                self._switch_count += 1
-                self._recent_switches.appendleft(
-                    {
-                        "time": time.strftime("%H:%M:%S"),
-                        "from": current_layout,
-                        "to": target_layout,
-                        "from_text": from_text,
-                        "to_text": to_text,
-                        "reason": "manual",
-                    }
-                )
-            return
-
-        # Case 3: Convert last completed word
-        if self._last_completed is not None and (now - self._last_completed.timestamp) <= 12.0:
-            cw = self._last_completed
-            from_text = render_keystrokes(cw.keys, current_layout)
-            to_text = render_keystrokes(cw.keys, target_layout)
-            log.info("Manual switch (last word) [%s -> %s]: %r -> %r", current_layout, target_layout, from_text, to_text)
-            ok, _ = self._perform_replace(cw.keys, cw.trigger, target_layout)
-            if ok:
-                self._switch_count += 1
-                self._last_completed = CompletedWord(
-                    keys=cw.keys,
-                    trigger=cw.trigger,
-                    layout=target_layout,
-                    text=to_text,
-                    timestamp=time.monotonic(),
-                    back_correctable=False,
-                )
-                self._recent_switches.appendleft(
-                    {
-                        "time": time.strftime("%H:%M:%S"),
-                        "from": current_layout,
-                        "to": target_layout,
-                        "from_text": from_text,
-                        "to_text": to_text,
-                        "reason": "manual",
-                    }
-                )
+        """Double-tap Right Shift: toggle autoswitch ON / OFF."""
+        self._toggle_enabled()
 
     def _handle_event(
         self,

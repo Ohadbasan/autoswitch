@@ -173,6 +173,7 @@ class LanguageDetector:
         keys: List[KeyStroke],
         current_layout: str,
         available_layouts: List[str],
+        context_words: int = 0,
     ) -> Optional[SwitchDecision]:
         if current_layout not in self._lms:
             return None
@@ -221,13 +222,21 @@ class LanguageDetector:
             if cand.lm_score < -4.5:
                 continue
 
-            # Require stronger evidence for very short 2-char tokens, or when switching away from
-            # a token that BOTH models consider a natural, common word in the current layout
+            # Require stronger evidence for very short 2-char tokens, attested words in the
+            # current language, or when already mid-sentence in the current layout (Bayesian
+            # sentence-continuity prior).
             required_margin = self.switch_margin
             if len(tgt_core) == 2:
                 required_margin += 0.65
+            if cur_score.zipf >= 2.4:
+                required_margin += 0.75
             if cur_score.zipf >= 3.5 and cur_score.lm_score >= -3.25:
                 required_margin += 1.4
+            if context_words >= 1:
+                # Mid-sentence in current layout: require stronger evidence to switch
+                required_margin += 1.45
+                if cur_score.zipf >= 2.2:
+                    required_margin += 0.5
 
             # Special case: target is clearly attested in target corpus (e.g. 'ubuntu', 'nginx')
             # while current layout rendering is completely absent from current corpus
@@ -236,7 +245,7 @@ class LanguageDetector:
                 and cur_score.zipf == 0.0
                 and len(tgt_core) >= 4
             )
-            if attested_vs_oov:
+            if attested_vs_oov and context_words == 0:
                 required_margin = min(required_margin, 1.15)
 
             # When switching into an OOV word (typo / username), require strong neural LM margin
