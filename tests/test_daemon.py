@@ -521,6 +521,56 @@ class TestDaemonEndToEnd(unittest.TestCase):
         self.assertEqual(desktop.text, "akuo שלום ")
         self.assertEqual(desktop.layout, "il")
 
+    def test_accidental_double_space_passive_and_safety(self) -> None:
+        """Passive mode (macOS/Windows) collapses accidental double spaces between words
+        (including intra-batch rollover and back-correction), while preserving indentation
+        and PEP8 inline comments."""
+        desktop, daemon = self._make_daemon("us")
+        # Type 'hello  world ' with intra-batch rollover across Space #2 -> 'wo'
+        for ev in _tap_keystrokes(desktop, string_to_keystrokes("hello", "us"), trailing_space=True):
+            daemon.process_events([ev])
+        w_keys = string_to_keystrokes("world", "us")
+        batch = [
+            desktop.physical_event(KEY_SPACE, 1),
+            desktop.physical_event(KEY_SPACE, 0),
+            desktop.physical_event(w_keys[0].code, 1),
+            desktop.physical_event(w_keys[0].code, 0),
+            desktop.physical_event(w_keys[1].code, 1),
+            desktop.physical_event(w_keys[1].code, 0),
+        ]
+        daemon.process_events(batch)
+        for ev in _tap_keystrokes(desktop, w_keys[2:], trailing_space=True):
+            daemon.process_events([ev])
+        self.assertEqual(desktop.text, "hello world ")
+        self.assertEqual(desktop.layout, "us")
+
+        # Back-correction preserved across accidental double space ('fi  kdnrh ' -> 'כן לגמרי ')
+        desktop2, daemon2 = self._make_daemon("us")
+        self._type_word(desktop2, daemon2, "כן", "il", trailing_space=True)
+        daemon2.process_events([
+            desktop2.physical_event(KEY_SPACE, 1),
+            desktop2.physical_event(KEY_SPACE, 0),
+        ])
+        self._type_word(desktop2, daemon2, "לגמרי", "il", trailing_space=True)
+        self.assertEqual(desktop2.text, "כן לגמרי ")
+        self.assertEqual(desktop2.layout, "il")
+
+        # Leading indentation and PEP8 'x = 1  # comment ' stay untouched
+        desktop3, daemon3 = self._make_daemon("us")
+        for _ in range(4):
+            daemon3.process_events([
+                desktop3.physical_event(KEY_SPACE, 1),
+                desktop3.physical_event(KEY_SPACE, 0),
+            ])
+        for tok in ["x", "=", "1"]:
+            self._type_word(desktop3, daemon3, tok, "us", trailing_space=True)
+        daemon3.process_events([
+            desktop3.physical_event(KEY_SPACE, 1),
+            desktop3.physical_event(KEY_SPACE, 0),
+        ])
+        self._type_word(desktop3, daemon3, "#note", "us", trailing_space=True)
+        self.assertEqual(desktop3.text, "    x = 1  #note ")
+
 
 class SimulatedPassthroughDesktop:
     """Simulates Linux pass-through mode (EVIOCGRAB on physical keyboard -> all keys
@@ -1095,12 +1145,21 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop2.text, "אכלס קושניר")
         self.assertEqual(desktop2.layout, "il")
 
-        # 3) Contraction fat-finger + dotted filename + 2-edit long word
+        # 3) Contraction fat-finger + dotted filename + 2-edit long word + 7-char insertion + missing-space split
         desktop3, daemon3 = self._make_daemon("us")
         for w in "autoswitch dfidn't fix agetns.md or cnetralie".split():
             daemon3.process_events(_tap_keystrokes(desktop3, string_to_keystrokes(w, "us"), trailing_space=True))
         self.assertEqual(desktop3.text, "autoswitch didn't fix agents.md or centralize ")
         self.assertEqual(desktop3.layout, "us")
+
+        desktop3b, daemon3b = self._make_daemon("us")
+        for w in "when done make an outreach to users about thisnew feature on giuthub".split():
+            daemon3b.process_events(_tap_keystrokes(desktop3b, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(
+            desktop3b.text,
+            "when done make an outreach to users about this new feature on github ",
+        )
+        self.assertEqual(desktop3b.layout, "us")
 
         # 4) Alt+Enter fixes 'senstence:' cleanly and preserves Alt+Enter shortcut with zero stuck keys
         desktop4, daemon4 = self._make_daemon("us")
@@ -1115,6 +1174,185 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop4.text, "sentence:")
         self.assertEqual(desktop4._uinput_held, set())
         self.assertEqual(desktop4.shortcuts_seen, [(frozenset({KEY_LEFTALT}), False, str(KEY_ENTER), "us")])
+
+    def _type_spaces(self, desktop: SimulatedPassthroughDesktop, count: int) -> List[RawKeyEvent]:
+        evs: List[RawKeyEvent] = []
+        for _ in range(count):
+            evs.append(desktop.physical_event(KEY_SPACE, 1))
+            evs.append(desktop.physical_event(KEY_SPACE, 0))
+        return evs
+
+    def test_accidental_double_space_prose_hebrew_and_chains(self) -> None:
+        """Pass-through mode collapses accidental double spaces in English, Hebrew, after '!',
+        with Shift capitalization, after switches/typos, and preserves back-correction,
+        joint sequence detection, space-shift typos, rollover, and manual Backspace."""
+        # 1) English prose, capitalized next word, after '!', and single-letter word
+        desktop, daemon = self._make_daemon("us")
+        evs: List[RawKeyEvent] = []
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("hello", "us"), trailing_space=True)
+        evs += self._type_spaces(desktop, 1)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("world.", "us"), trailing_space=True)
+        evs += self._type_spaces(desktop, 1)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("Hello!", "us"), trailing_space=False)
+        evs += self._type_spaces(desktop, 2)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("I", "us"), trailing_space=True)
+        evs += self._type_spaces(desktop, 1)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("think", "us"), trailing_space=True)
+        daemon.process_events(evs)
+        self.assertEqual(desktop.text, "hello world. Hello! I think ")
+        self.assertEqual(desktop._uinput_held, set())
+
+        # 2) Hebrew prose (including 'ת' on KEY_COMMA) and bilingual 'שלום  world' (KEY_W)
+        desktop2, daemon2 = self._make_daemon("il")
+        evs2: List[RawKeyEvent] = []
+        evs2 += _tap_keystrokes(desktop2, string_to_keystrokes("שלום", "il"), trailing_space=True)
+        evs2 += self._type_spaces(desktop2, 1)
+        evs2 += _tap_keystrokes(desktop2, string_to_keystrokes("תודה", "il"), trailing_space=True)
+        evs2 += self._type_spaces(desktop2, 1)
+        evs2 += _tap_keystrokes(desktop2, string_to_keystrokes("world", "us"), trailing_space=True)
+        daemon2.process_events(evs2)
+        self.assertEqual(desktop2.text, "שלום תודה world ")
+        self.assertEqual(desktop2.layout, "us")
+        self.assertEqual(desktop2._uinput_held, set())
+
+        # 3) Right after auto-switch ('akuo  guko ') and typo fix ('swtich  now ')
+        desktop3, daemon3 = self._make_daemon("us")
+        evs3: List[RawKeyEvent] = []
+        evs3 += _tap_keystrokes(desktop3, string_to_keystrokes("שלום", "il"), trailing_space=True)
+        evs3 += self._type_spaces(desktop3, 1)
+        evs3 += _tap_keystrokes(desktop3, string_to_keystrokes("עולם", "il"), trailing_space=True)
+        daemon3.process_events(evs3)
+        self.assertEqual(desktop3.text, "שלום עולם ")
+        self.assertEqual(desktop3.layout, "il")
+
+        desktop4, daemon4 = self._make_daemon("us")
+        evs4: List[RawKeyEvent] = []
+        evs4 += _tap_keystrokes(desktop4, string_to_keystrokes("swtich", "us"), trailing_space=True)
+        evs4 += self._type_spaces(desktop4, 1)
+        evs4 += _tap_keystrokes(desktop4, string_to_keystrokes("now", "us"), trailing_space=True)
+        daemon4.process_events(evs4)
+        self.assertEqual(desktop4.text, "switch now ")
+
+        # 4) Back-correction ('fi  kdnrh '), joint sequence ('guss  purr '), and space-shift ('creat  ebias ')
+        for start_lay, w1, l1, w2, l2, expected, exp_lay in [
+            ("us", "כן", "il", "לגמרי", "il", "כן לגמרי ", "il"),
+            ("us", "guss", "us", "purr", "us", "עודד פורר ", "il"),
+            ("us", "creat", "us", "ebias", "us", "create bias ", "us"),
+        ]:
+            d_c, dm_c = self._make_daemon(start_lay)
+            ev_c: List[RawKeyEvent] = []
+            ev_c += _tap_keystrokes(d_c, string_to_keystrokes(w1, l1), trailing_space=True)
+            ev_c += self._type_spaces(d_c, 1)
+            ev_c += _tap_keystrokes(d_c, string_to_keystrokes(w2, l2), trailing_space=True)
+            dm_c.process_events(ev_c)
+            self.assertEqual(d_c.text, expected)
+            self.assertEqual(d_c.layout, exp_lay)
+            self.assertEqual(d_c._uinput_held, set())
+
+        # 5) 200 WPM rollover: Space #2 still held when next letter 'w' is pressed
+        desktop5, daemon5 = self._make_daemon("us")
+        w_keys = string_to_keystrokes("world", "us")
+        evs5 = _tap_keystrokes(desktop5, string_to_keystrokes("hello", "us"), trailing_space=True)
+        evs5 += [
+            desktop5.physical_event(KEY_SPACE, 1),   # Space #2 down
+            desktop5.physical_event(w_keys[0].code, 1),  # 'w' down while Space #2 STILL held
+            desktop5.physical_event(KEY_SPACE, 0),   # Space #2 up
+            desktop5.physical_event(w_keys[0].code, 0),
+        ]
+        evs5 += _tap_keystrokes(desktop5, w_keys[1:], trailing_space=True)
+        daemon5.process_events(evs5)
+        self.assertEqual(desktop5.text, "hello world ")
+        self.assertEqual(desktop5._uinput_held, set())
+
+        # 6) Manual Backspace right after double space deletes only the 2nd space, keeping chain in sync
+        desktop6, daemon6 = self._make_daemon("us")
+        evs6 = _tap_keystrokes(desktop6, string_to_keystrokes("כן", "il"), trailing_space=True)
+        evs6 += self._type_spaces(desktop6, 1)  # 'fi  '
+        evs6 += [desktop6.physical_event(KEY_BACKSPACE, 1), desktop6.physical_event(KEY_BACKSPACE, 0)]  # 'fi '
+        evs6 += _tap_keystrokes(desktop6, string_to_keystrokes("לגמרי", "il"), trailing_space=True)
+        daemon6.process_events(evs6)
+        self.assertEqual(desktop6.text, "כן לגמרי ")
+
+        # Two Backspaces after 'hello  ' delete both spaces and let user edit 'hello'
+        desktop7, daemon7 = self._make_daemon("us")
+        evs7 = _tap_keystrokes(desktop7, string_to_keystrokes("hello", "us"), trailing_space=True)
+        evs7 += self._type_spaces(desktop7, 1)  # 'hello  '
+        for _ in range(3):  # delete 2nd space, 1st space, and 'o' -> 'hell'
+            evs7 += [desktop7.physical_event(KEY_BACKSPACE, 1), desktop7.physical_event(KEY_BACKSPACE, 0)]
+        evs7 += _tap_keystrokes(desktop7, string_to_keystrokes("p", "us"), trailing_space=True)
+        daemon7.process_events(evs7)
+        self.assertEqual(desktop7.text, "help ")
+
+    def test_intentional_multi_space_code_indentation_and_opt_out_preserved(self) -> None:
+        """Never alter leading indentation, 3+ spaces, PEP8 '# comment', aligned operators/numbers/comments,
+        list/table markers ('-  item', '1.  item', '|  cell'), Markdown '  \\n', held Space repeat,
+        stale pauses (>10s), CapsLock, or when minor_typo_correction=False."""
+        # 1) Leading indentation + PEP8 2-space inline comment + 3-space alignment + Markdown '  \n'
+        desktop, daemon = self._make_daemon("us")
+        evs: List[RawKeyEvent] = []
+        evs += self._type_spaces(desktop, 4)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("x", "us"), trailing_space=True)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("=", "us"), trailing_space=True)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("1", "us"), trailing_space=True)
+        evs += self._type_spaces(desktop, 1)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("#", "us"), trailing_space=True)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("note", "us"), trailing_space=False)
+        evs += self._type_spaces(desktop, 2)
+        evs += [desktop.physical_event(KEY_ENTER, 1), desktop.physical_event(KEY_ENTER, 0)]
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("foo", "us"), trailing_space=False)
+        evs += self._type_spaces(desktop, 3)
+        evs += _tap_keystrokes(desktop, string_to_keystrokes("bar", "us"), trailing_space=True)
+        daemon.process_events(evs)
+        self.assertEqual(desktop.text, "    x = 1  # note  \nfoo   bar ")
+
+        # 2) Aligned operators/numbers/comments and non-letter markers ('-  item', '1.  item', '|  cell')
+        for first, second, expected in [
+            ("foo", "=", "foo  = "),
+            ("col", "42", "col  42 "),
+            ("foo", "//", "foo  // "),
+            ("-", "item", "-  item "),
+            ("1.", "item", "1.  item "),
+            ("|", "cell", "|  cell "),
+        ]:
+            d_s, dm_s = self._make_daemon("us")
+            ev_s = _tap_keystrokes(d_s, string_to_keystrokes(first, "us"), trailing_space=True)
+            ev_s += self._type_spaces(d_s, 1)
+            ev_s += _tap_keystrokes(d_s, string_to_keystrokes(second, "us"), trailing_space=True)
+            dm_s.process_events(ev_s)
+            self.assertEqual(d_s.text, expected, f"Unexpected collapse on {first!r}  {second!r}")
+
+        # 3) Held Space repeat (val == 2) cancels double-space tracking
+        desktop2, daemon2 = self._make_daemon("us")
+        evs2 = _tap_keystrokes(desktop2, string_to_keystrokes("hello", "us"), trailing_space=True)
+        evs2 += [
+            desktop2.physical_event(KEY_SPACE, 1),
+            desktop2.physical_event(KEY_SPACE, 2),
+            desktop2.physical_event(KEY_SPACE, 0),
+        ]
+        evs2 += _tap_keystrokes(desktop2, string_to_keystrokes("world", "us"), trailing_space=True)
+        daemon2.process_events(evs2)
+        self.assertEqual(desktop2.text, "hello  world ")
+
+        # 4) Opt-out (minor_typo_correction=False) disables double-space collapse
+        desktop3, daemon3 = self._make_daemon("us")
+        daemon3.set_minor_typo_correction(False)
+        evs3 = _tap_keystrokes(desktop3, string_to_keystrokes("hello", "us"), trailing_space=True)
+        evs3 += self._type_spaces(desktop3, 1)
+        evs3 += _tap_keystrokes(desktop3, string_to_keystrokes("world", "us"), trailing_space=True)
+        daemon3.process_events(evs3)
+        self.assertEqual(desktop3.text, "hello  world ")
+
+        # 5) Stale double space (>10s pause) does not collapse unexpectedly
+        desktop4, daemon4 = self._make_daemon("us")
+        daemon4.process_events(
+            _tap_keystrokes(desktop4, string_to_keystrokes("hello", "us"), trailing_space=True)
+            + self._type_spaces(desktop4, 1)
+        )
+        daemon4._extra_space_at -= 15.0
+        daemon4.process_events(
+            _tap_keystrokes(desktop4, string_to_keystrokes("world", "us"), trailing_space=True)
+        )
+        self.assertEqual(desktop4.text, "hello  world ")
 
 
 if __name__ == "__main__":

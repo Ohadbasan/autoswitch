@@ -62,6 +62,8 @@ log = logging.getLogger("autoswitch")
 # Closed grammatical class of Hebrew proclitic prefixes ('משה וכלב') that attach via '-'
 # to foreign/English words (e.g. 'ש-worker', 'ב-github', 'ה-backend', 'שה-server').
 _HEBREW_PROCLITIC_CHARS = frozenset("משהוכלב")
+# Hebrew final-form letters (sofit) that never start a Hebrew word
+_HEBREW_SOFIT = frozenset("ךםןףץ")
 
 # Keyboard-only toggle hotkey mappings
 _DOUBLE_TAP_HOTKEY_CODE = {
@@ -153,6 +155,9 @@ class AutoSwitchDaemon:
         self._last_auto: Optional[AutoSwitchRecord] = None
         self._last_il_time: float = 0.0
         self._open_single_quote: bool = False
+        self._single_space_at: float = 0.0
+        self._post_punct_at: float = 0.0
+        self._extra_space_at: float = 0.0
         self._recent_switches: Deque[dict] = deque(maxlen=15)
         self._switch_count = 0
         self._started_at = time.time()
@@ -224,6 +229,9 @@ class AutoSwitchDaemon:
             self._word_chain.clear()
             self._last_auto = None
             self._open_single_quote = False
+            self._single_space_at = 0.0
+            self._post_punct_at = 0.0
+            self._extra_space_at = 0.0
 
     def _update_key_state(self, ev: RawKeyEvent) -> None:
         code, val = ev.code, ev.value
@@ -780,6 +788,109 @@ class AutoSwitchDaemon:
             time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
         log.info("Hebrew comma fix [us]: trailing \"'\" -> ',' before layout switch")
 
+    @staticmethod
+    def _has_letter(text: str) -> bool:
+        return any(("a" <= c.lower() <= "z") or ("\u05d0" <= c <= "\u05ea") for c in text)
+
+    def _reset_space_tracking(self) -> None:
+        self._single_space_at = 0.0
+        self._post_punct_at = 0.0
+        self._extra_space_at = 0.0
+
+    def _record_post_word_trigger(
+        self,
+        trigger: KeyStroke,
+        now: float,
+        text: str,
+        trailing: Optional[List[KeyStroke]] = None,
+    ) -> None:
+        self._extra_space_at = 0.0
+        if not self._has_letter(text):
+            self._single_space_at = 0.0
+            self._post_punct_at = 0.0
+            return
+        if trailing:
+            if (
+                trigger.code == KEY_SPACE
+                and len(trailing) == 1
+                and trailing[0].code == KEY_SPACE
+                and not trailing[0].shift
+                and self.config.minor_typo_correction
+            ):
+                self._single_space_at = 0.0
+                self._post_punct_at = 0.0
+                self._extra_space_at = now
+            else:
+                self._single_space_at = 0.0
+                self._post_punct_at = 0.0
+            return
+        if trigger.code == KEY_SPACE:
+            self._single_space_at = now
+            self._post_punct_at = 0.0
+        elif is_universal_trigger(trigger.code, trigger.shift):
+            self._single_space_at = 0.0
+            self._post_punct_at = now
+        else:
+            self._single_space_at = 0.0
+            self._post_punct_at = 0.0
+
+    def _is_word_start_key(self, ks: KeyStroke) -> bool:
+        """Return True if `ks` starts a prose word (a letter in the current layout, or a
+        non-sofit letter in another configured layout for wrong-layout typing). Excludes
+        digits and code/alignment symbols (`#`, `=`, `-`, `/`, `|`, etc.) so PEP8 inline
+        comments (`x = 1  # comment`) and aligned code/tables are never altered."""
+        current_layout = self.layout_mgr.get_current_layout()
+        if not current_layout:
+            return False
+        ch_cur = render_keystrokes([ks], current_layout)
+        if not ch_cur:
+            return False
+        if ("a" <= ch_cur.lower() <= "z") or ("\u05d0" <= ch_cur <= "\u05ea"):
+            return True
+        sources = self.layout_mgr.get_sources()
+        for layout in sources:
+            if layout == current_layout or layout not in self.config.layouts:
+                continue
+            ch_other = render_keystrokes([ks], layout)
+            if not ch_other:
+                continue
+            if "a" <= ch_other.lower() <= "z":
+                return True
+            if ("\u05d0" <= ch_other <= "\u05ea") and ch_other not in _HEBREW_SOFIT:
+                return True
+        return False
+
+    def _collapse_extra_space_passthrough(self) -> bool:
+        """In pass-through mode, delete one accidental extra space right before forwarding
+        the first character of the next word, preserving any held modifiers (e.g. Shift)."""
+        if self.vkbd is None:
+            return False
+        released_held = self.vkbd.release_all_held() if hasattr(self.vkbd, "release_all_held") else []
+        held_mods = [c for c in released_held if c in SHIFT_KEYS or c in NON_SHIFT_MODIFIERS]
+        settle_s = max(0.0, min(self.config.pre_delete_settle_ms, 10.0) / 1000.0)
+        if settle_s > 0:
+            time.sleep(settle_s)
+        self.vkbd.send_backspaces(1)
+        for mc in held_mods:
+            self.vkbd.press(mc)
+        if held_mods:
+            time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
+        return True
+
+    def _record_double_space_fix(self, current_layout: str) -> None:
+        self._switch_count += 1
+        log.info("Double-space fix [%s]: '  ' -> ' '", current_layout)
+        self._recent_switches.appendleft(
+            {
+                "time": time.strftime("%H:%M:%S"),
+                "from": current_layout,
+                "to": current_layout,
+                "from_text": "  ",
+                "to_text": " ",
+                "reason": "typo:double-space",
+            }
+        )
+
     def _on_word_boundary(
         self,
         trigger: KeyStroke,
@@ -796,7 +907,34 @@ class AutoSwitchDaemon:
         is_enter = is_enter_key(trigger.code)
 
         if poisoned or not keys:
+            now = time.monotonic()
             self._forward(trigger.code, 1)
+            if (
+                not poisoned
+                and trigger.code == KEY_SPACE
+                and not trigger.shift
+                and self.enabled
+                and self.config.minor_typo_correction
+                and not self.monitor.is_capslock_on()
+            ):
+                if self._post_punct_at > 0.0 and (now - self._post_punct_at) <= 10.0:
+                    self._post_punct_at = 0.0
+                    self._single_space_at = now
+                    self._extra_space_at = 0.0
+                    self._last_completed = None
+                    self._word_chain.clear()
+                    self._last_auto = None
+                    return
+                if (
+                    self._single_space_at > 0.0
+                    and (now - self._single_space_at) <= 10.0
+                    and self._extra_space_at == 0.0
+                ):
+                    self._single_space_at = 0.0
+                    self._extra_space_at = now
+                    self._last_auto = None
+                    return
+            self._reset_space_tracking()
             self._last_completed = None
             self._word_chain.clear()
             self._last_auto = None
@@ -805,6 +943,7 @@ class AutoSwitchDaemon:
         current_layout = self.layout_mgr.get_current_layout()
         if not current_layout:
             self._forward(trigger.code, 1)
+            self._reset_space_tracking()
             if is_enter:
                 self._word_chain.clear()
             return
@@ -824,6 +963,7 @@ class AutoSwitchDaemon:
 
         if not self.enabled or self.monitor.is_capslock_on():
             self._forward(trigger.code, 1)
+            self._reset_space_tracking()
             self._word_chain.clear()
             return
 
@@ -954,6 +1094,9 @@ class AutoSwitchDaemon:
                             "reason": "hebrew-comma",
                         }
                     )
+                    self._record_post_word_trigger(trigger, now, fixed_text, trailing=trailing_c)
+                else:
+                    self._reset_space_tracking()
                 return
 
             # Track unmatched opening single-quote in English so `'hello world'` is never altered
@@ -968,13 +1111,15 @@ class AutoSwitchDaemon:
                 self._open_single_quote = False
 
             # Opt-out minimal single-char typo correction (repetition, adjacent swap, omission,
-            # adjacent-key insertion, or 1-char shifted space across two words)
+            # adjacent-key insertion, missing space split, or 1-char shifted space across two words)
             if self.config.minor_typo_correction:
                 typo = (
                     preferred_typo
                     if preferred_typo is not None
                     else self.detector.suggest_minor_typo(keys, current_layout)
                 )
+                if typo is None:
+                    typo = self.detector.suggest_missing_space_typo(keys, current_layout)
                 delete_typo_count = len(keys)
                 replaced_prev_word = False
                 if (
@@ -1044,6 +1189,9 @@ class AutoSwitchDaemon:
                                 "reason": typo.reason,
                             }
                         )
+                        self._record_post_word_trigger(trigger, now, typo.to_text, trailing=trailing_t)
+                    else:
+                        self._reset_space_tracking()
                     return
 
             log.debug("Keep [%s]: %r", current_layout, rendered)
@@ -1052,6 +1200,7 @@ class AutoSwitchDaemon:
                 self._word_chain.append(completed)
             else:
                 self._word_chain.clear()
+            self._record_post_word_trigger(trigger, now, rendered)
             return
 
         # Walk backward across up to 3 uninterrupted Space-separated prefix words
@@ -1167,6 +1316,9 @@ class AutoSwitchDaemon:
                     "reason": decision.reason,
                 }
             )
+            self._record_post_word_trigger(trigger, rec.timestamp, to_text, trailing=trailing_keys)
+        else:
+            self._reset_space_tracking()
 
     def _notify(self, message: str) -> None:
         if not self._owns_vkbd:
@@ -1382,6 +1534,11 @@ class AutoSwitchDaemon:
         if code == KEY_BACKSPACE:
             self._forward(code, val)
             self._last_auto = None
+            if val == 1 and self._extra_space_at > 0.0:
+                # User manually deleted the accidental 2nd space; keep prior word chain intact.
+                self._reset_space_tracking()
+                return
+            self._reset_space_tracking()
             self._last_completed = None
             if self._just_selected_all:
                 # Deleting a Ctrl+A / Cmd+A selection leaves an empty field; never poison.
@@ -1442,6 +1599,52 @@ class AutoSwitchDaemon:
                         return
 
             ks = KeyStroke(code, shift)
+            if val == 1 and self._extra_space_at > 0.0:
+                extra_at = self._extra_space_at
+                self._reset_space_tracking()
+                if (
+                    (time.monotonic() - extra_at) <= 10.0
+                    and self.enabled
+                    and self.config.minor_typo_correction
+                    and not self.monitor.is_capslock_on()
+                    and not self._buf_poisoned
+                    and self._is_word_start_key(ks)
+                ):
+                    cur_layout = self.layout_mgr.get_current_layout() or ""
+                    if self._passthrough:
+                        if self._collapse_extra_space_passthrough():
+                            self._record_double_space_fix(cur_layout)
+                        else:
+                            self._word_chain.clear()
+                            self._last_completed = None
+                    else:
+                        ok_ds, trailing_ds = self._perform_typo_replace_passive(
+                            1, [], ks, pending_batch=pending_batch
+                        )
+                        if ok_ds:
+                            self._record_double_space_fix(cur_layout)
+                            self._word_buf.append(ks)
+                            for rks in trailing_ds:
+                                if rks.code in PRINTABLE_KEYS and not is_universal_trigger(
+                                    rks.code, rks.shift
+                                ):
+                                    self._word_buf.append(rks)
+                                else:
+                                    self._word_buf.clear()
+                                    self._word_chain.clear()
+                                    self._last_completed = None
+                            return
+                        self._word_chain.clear()
+                        self._last_completed = None
+                else:
+                    # Extra space was intentionally kept (e.g. 'x = 1  # comment', 'foo  = 1',
+                    # or expired window), so prior word chain no longer sits 1 space behind cursor.
+                    self._word_chain.clear()
+                    self._last_completed = None
+            elif val == 1:
+                self._single_space_at = 0.0
+                self._post_punct_at = 0.0
+
             if not self._buf_poisoned and len(self._word_buf) < 48:
                 if (
                     val == 1

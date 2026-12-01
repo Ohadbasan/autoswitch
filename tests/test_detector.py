@@ -339,6 +339,10 @@ class TestDetector(unittest.TestCase):
             ("desribe", "us", "describe"),
             ("fierst", "us", "first"),
             ("switcgh", "us", "switch"),
+            ("giuthub", "us", "github"),
+            ("pyhthon", "us", "python"),
+            ("clauide", "us", "claude"),
+            ("reddiyt", "us", "reddit"),
             ("keyboadrd", "us", "keyboard"),
             ("becausde", "us", "because"),
             ("subsicriptions", "us", "subscriptions"),
@@ -424,6 +428,61 @@ class TestDetector(unittest.TestCase):
                 self.det.suggest_space_shift_typo(k1, k2, lay),
                 f"False positive space-shift fix on {w1!r} {w2!r}",
             )
+
+        # Missing-space split across two merged high-frequency words (e.g. 'thisnew' -> 'this new')
+        split_fix = [
+            ("thisnew", "us", "this new"),
+            ("Thisnew", "us", "This new"),
+            ("thisfeature", "us", "this feature"),
+            ("thisbug", "us", "this bug"),
+            ("thisis", "us", "this is"),
+            ("ofthe", "us", "of the"),
+            ("inthe", "us", "in the"),
+            ("tothe", "us", "to the"),
+            ("andthe", "us", "and the"),
+            ("thatis", "us", "that is"),
+            ("aboutthis", "us", "about this"),
+            ("fixthis", "us", "fix this"),
+            ("wantto", "us", "want to"),
+            ("haveto", "us", "have to"),
+            ("goingto", "us", "going to"),
+            ("needto", "us", "need to"),
+            ("theyare", "us", "they are"),
+            ("doesnot", "us", "does not"),
+            ("isnot", "us", "is not"),
+            ("שלוםעולם", "il", "שלום עולם"),
+            ("אניחושב", "il", "אני חושב"),
+            ("איןבעיה", "il", "אין בעיה"),
+            ("תודהרבה", "il", "תודה רבה"),
+            ("גםאני", "il", "גם אני"),
+            ("איךזה", "il", "איך זה"),
+            ("רקרגע", "il", "רק רגע"),
+            ("עודמעט", "il", "עוד מעט"),
+        ]
+        for merged, lay, expected in split_fix:
+            keys = string_to_keystrokes(merged, lay)
+            res = self.det.suggest_missing_space_typo(keys, lay)
+            self.assertIsNotNone(res, f"Expected missing-space split for {merged!r} [{lay}] -> {expected!r}")
+            self.assertEqual(res.to_text, expected)
+
+        # Must NEVER split real words, tech compounds, or code keywords/operators
+        must_not_split = [
+            ("tailscale", "us"), ("autoswitch", "us"), ("wireguard", "us"), ("opencode", "us"),
+            ("typescript", "us"), ("worktree", "us"), ("websearch", "us"), ("backend", "us"),
+            ("frontend", "us"), ("endpoint", "us"), ("localhost", "us"), ("filename", "us"),
+            ("newline", "us"), ("whitespace", "us"), ("backspace", "us"), ("passthrough", "us"),
+            ("typeof", "us"), ("sizeof", "us"), ("nameof", "us"), ("oneof", "us"), ("anyof", "us"),
+            ("allof", "us"), ("isspace", "us"), ("isfile", "us"), ("islower", "us"), ("foreach", "us"),
+            ("forall", "us"), ("forloop", "us"), ("init", "us"), ("asin", "us"), ("todo", "us"), ("readme", "us"),
+            ("fixme", "us"), ("cannot", "us"), ("without", "us"), ("within", "us"), ("outreach", "us"),
+            ("something", "us"), ("somewhere", "us"), ("therefore", "us"), ("otherwise", "us"),
+            ("outdoes", "us"), ("overdoes", "us"), ("whereon", "us"), ("hereabout", "us"),
+            ("שלום", "il"), ("בסדר", "il"), ("לגמרי", "il"), ("מחשבים", "il"), ("בישראל", "il"),
+        ]
+        for safe_w, lay in must_not_split:
+            keys = string_to_keystrokes(safe_w, lay)
+            res = self.det.suggest_missing_space_typo(keys, lay)
+            self.assertIsNone(res, f"False positive missing-space split on {safe_w!r} [{lay}]: {res}")
 
     def test_slash_commands_typed_in_hebrew_switch_to_us(self) -> None:
         """Slash commands typed while stuck in Hebrew (e.g. `.מק'` -> `/new`, `.יקךפ` -> `/help`)

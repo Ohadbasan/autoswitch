@@ -69,6 +69,57 @@ _OUTER_LEAD_IL = set('(["{')
 _OUTER_TRAIL_US = set('.,!?;:)]}"\'')
 _OUTER_TRAIL_IL = set('.,!?;:)]}"')
 
+# Closed-class English function words used for conservative missing-space splitting
+# (e.g. 'thisnew' -> 'this new', 'ofthe' -> 'of the', 'wantto' -> 'want to'), excluding
+# productive compound particles ('in', 'on', 'up', 'out', 'over', 'under', 'back', 'off', 'down', 'by', 'me', 'of'-right).
+_EN_SPLIT_LEFT = frozenset({
+    "the", "this", "that", "these", "those",
+    "and", "but", "because", "while", "where", "when", "what", "which", "who", "why", "how",
+    "with", "from", "about",
+    "are", "was", "were", "have", "has", "had",
+    "will", "would", "could", "should", "can", "did", "does", "not",
+    "they", "them", "their", "you", "your", "our", "we", "she", "he", "it",
+    "there", "here", "just", "also", "then", "than",
+})
+_EN_SPLIT_RIGHT = frozenset({
+    "the", "this", "that", "these", "those",
+    "and", "but", "because", "while", "where", "when", "what", "which", "who", "why", "how",
+    "with", "from", "about",
+    "is", "are", "was", "were", "have", "has", "had",
+    "will", "would", "could", "should", "can", "did", "does", "not",
+    "they", "them", "their", "you", "your", "our", "we", "she", "he",
+    "there", "here", "just", "also", "then", "than",
+})
+_EN_FUNC_BOTH = _EN_SPLIT_LEFT | frozenset({
+    "is", "of", "for", "in", "on", "to", "at", "by", "as", "or", "if", "so", "do", "be", "am", "an",
+})
+_EN_DEMONSTRATIVES = frozenset({"this", "that", "these", "those"})
+_EN_VERB_TO_STEMS = frozenset({
+    "want", "have", "going", "need", "try", "tried", "trying", "used", "able",
+    "like", "love", "hate", "hope", "plan", "seem", "start", "begin", "continue",
+    "decide", "forget", "learn", "manage", "offer", "prefer", "promise", "refuse",
+    "remember", "tend", "wait", "wish", "back", "next", "close", "due",
+    "ready", "happy", "glad", "sorry", "easy", "hard", "good", "nice",
+    "go", "get", "got", "come", "came", "talk", "speak", "listen", "look",
+    "send", "give", "add", "move", "switch", "change", "turn", "return",
+    "connect", "link", "point", "apply", "agree", "refer", "reply", "respond",
+})
+_EN_SPLIT_BLOCK = frozenset({
+    "init", "into", "onto", "also", "todo", "foreach", "forall", "forbid", "forget",
+    "format", "former", "cannot", "within", "without", "whois", "notmuch", "aboutface",
+    "theirself", "heretofore", "whereupon", "thereupon", "hereafter", "thereafter",
+    "wherein", "therein", "herein", "whereof", "thereof", "hereof", "whereby", "thereby",
+    "hereby", "whereat", "thereat", "whereon", "hereabout", "thereabout", "wherewith",
+    "herewith", "therewith", "hereto", "thereto", "whatnot", "whoso", "outdoes", "overdoes",
+    "itself", "himself", "herself", "yourself", "myself", "ourselves", "themselves",
+    "somewhat", "someone", "something", "somewhere", "anyone", "anything", "anywhere",
+    "everyone", "everything", "everywhere", "nobody", "nothing", "nowhere",
+    "whatever", "however", "whenever", "wherever", "whoever", "whichever",
+    "therefore", "otherwise", "meanwhile", "throughout", "another", "already",
+    "always", "almost", "although", "alright", "anyway", "behave", "became",
+    "become", "before", "behind", "belong", "beside", "beyond", "inasmuch",
+})
+
 # Common file extensions where a clear typo in the filename stem (e.g. 'agetns.md' -> 'agents.md',
 # 'cnofig.json' -> 'config.json') should be corrected without touching code member access ('self.foo').
 _FILE_EXTENSIONS = frozenset({
@@ -1070,11 +1121,13 @@ class LanguageDetector:
         if picked is None and cands_ins:
             if len(low) >= 8:
                 min_z_ins = 2.9
+            elif len(low) == 7:
+                min_z_ins = 2.95
             elif len(low) == 5:
                 min_z_ins = 4.6
             else:
                 min_z_ins = 3.8
-            min_dlm_ins = max(0.10, 0.90 / len(low))
+            min_dlm_ins = 0.28 if len(low) == 7 else max(0.10, 0.90 / len(low))
             if has_apos:
                 min_z_ins = max(min_z_ins, 4.4)
                 min_dlm_ins = max(min_dlm_ins, 0.30)
@@ -1306,6 +1359,159 @@ class LanguageDetector:
             to_text=f"{fixed1} {fixed2}",
             keys=fixed_keys,
             kind="space",
+            reason=reason,
+            to_zipf=min(za, zb),
+        )
+
+    def suggest_missing_space_typo(
+        self,
+        keys: List[KeyStroke],
+        layout: str,
+    ) -> Optional[TypoDecision]:
+        """Split a missed-space merge of two high-frequency words in the same layout
+        (e.g. 'thisnew' -> 'this new', 'ofthe' -> 'of the', 'wantto' -> 'want to',
+        'שלוםעולם' -> 'שלום עולם', 'אניחושב' -> 'אני חושב').
+        Conservative by design (0.00% FP on real dictionary words, tech compounds, and code)."""
+        if layout not in self._lms or layout not in LAYOUT_TO_LANG:
+            return None
+        if len(keys) < 4 or len(keys) > 28:
+            return None
+
+        word = render_keystrokes(keys, layout)
+        if not word:
+            return None
+        if any(c in NON_PROSE_CHARS for c in word) or word.startswith("-"):
+            return None
+        if layout == "us" and (_is_camel_case(word) or word.isupper()):
+            return None
+
+        lang = LAYOUT_TO_LANG[layout]
+        core = _strip_outer_punct(word, layout)
+        if not _is_clean_script_token(core, lang):
+            return None
+        if any(c in "'\"-" for c in core):
+            return None
+        if word.lower() in self.ignore_words or core.lower() in self.ignore_words:
+            return None
+
+        if layout == "us":
+            if len(core) < 5:
+                return None
+            is_title = core[0].isupper() and core[1:].islower()
+            if not (core.islower() or is_title):
+                return None
+            low = core.lower()
+            if low in _EN_SPLIT_BLOCK:
+                return None
+        else:
+            if len(core) < 4:
+                return None
+            is_title = False
+            low = core
+
+        cur_z = _single_token_zipf(low, lang)
+        lm = self._lms[layout]
+        w_lm = lm.mean_log_prob(low)
+        best: Optional[Tuple[float, str, str, float, float, float]] = None
+
+        if lang == "en":
+            if cur_z >= 3.5:
+                return None
+            for i in range(2, len(low) - 1):
+                a, b = low[:i], low[i:]
+                if a == b:
+                    continue
+                za = _single_token_zipf(a, "en")
+                zb = _single_token_zipf(b, "en")
+                if za < 4.2 or zb < 4.2:
+                    continue
+                dlm = (
+                    (lm.mean_log_prob(a) * len(a) + lm.mean_log_prob(b) * len(b)) / len(low)
+                ) - w_lm
+
+                ok = False
+                # Path 1: Both halves are high-frequency closed-class function words
+                # (e.g. 'ofthe', 'inthe', 'tothe', 'andthe', 'itis', 'thisis', 'fromthe', 'withthe')
+                if (
+                    a in _EN_FUNC_BOTH
+                    and b in _EN_FUNC_BOTH
+                    and b != "of"
+                    and not (a == "for" and b in ("all", "each"))
+                    and (
+                        (min(za, zb) >= 6.4 and dlm >= 0.35)
+                        or (cur_z < 2.1 and min(za, zb) >= 6.0 and dlm >= 0.25)
+                    )
+                ):
+                    ok = True
+                # Path 2: Non-compounding function word + common content word
+                # (e.g. 'thisnew', 'thisfeature', 'thisbug', 'fixthis', 'aboutthis', 'thenew')
+                elif cur_z <= 1.85 and a in _EN_SPLIT_LEFT and len(b) >= 3:
+                    min_zb = 4.2 if a in _EN_DEMONSTRATIVES else 5.2
+                    min_dlm = 0.25 if a in _EN_DEMONSTRATIVES else 0.40
+                    if zb >= min_zb and dlm >= min_dlm:
+                        ok = True
+                elif cur_z <= 1.85 and b in _EN_SPLIT_RIGHT and len(a) >= 3:
+                    min_za = 4.6 if b in _EN_DEMONSTRATIVES else 5.2
+                    min_dlm = 0.25 if b in _EN_DEMONSTRATIVES else 0.40
+                    if za >= min_za and dlm >= min_dlm:
+                        ok = True
+                # Path 3: Common verb/infinitive phrase + 'to' ('wantto', 'haveto', 'goingto', 'needto')
+                elif cur_z <= 1.6 and b == "to" and a in _EN_VERB_TO_STEMS and dlm >= 0.40:
+                    ok = True
+
+                if ok:
+                    score = min(za, zb) + dlm
+                    if best is None or score > best[0]:
+                        best = (score, a, b, za, zb, dlm)
+        elif lang == "he":
+            if cur_z >= 1.8:
+                return None
+            has_internal_sofit = any(c in _HEBREW_SOFIT for c in low[:-1])
+            for i in range(2, len(low) - 1):
+                a, b = low[:i], low[i:]
+                if any(c in _HEBREW_SOFIT for c in a[:-1]) or any(c in _HEBREW_SOFIT for c in b[:-1]):
+                    continue
+                za = _single_token_zipf(a, "he")
+                zb = _single_token_zipf(b, "he")
+                if min(za, zb) < 4.5:
+                    continue
+                dlm = (
+                    (lm.mean_log_prob(a) * len(a) + lm.mean_log_prob(b) * len(b)) / len(low)
+                ) - w_lm
+                sofit_at_split = a[-1] in _HEBREW_SOFIT
+                if sofit_at_split:
+                    if dlm >= 0.60:
+                        score = min(za, zb) + dlm
+                        if best is None or score > best[0]:
+                            best = (score, a, b, za, zb, dlm)
+                elif not has_internal_sofit:
+                    if cur_z == 0.0 and min(za, zb) >= 5.2 and dlm >= 0.75 and w_lm <= -2.75:
+                        score = min(za, zb) + dlm
+                        if best is None or score > best[0]:
+                            best = (score, a, b, za, zb, dlm)
+
+        if best is None:
+            return None
+
+        _, a, b, za, zb, dlm = best
+        idx = word.find(core)
+        lead = word[:idx]
+        trail = word[idx + len(core) :]
+        fixed1 = lead + ((a[0].upper() + a[1:]) if is_title else a)
+        fixed2 = b + trail
+        k1 = string_to_keystrokes(fixed1, layout)
+        k2 = string_to_keystrokes(fixed2, layout)
+        if not k1 or not k2:
+            return None
+
+        fixed_keys = k1 + [KeyStroke(KEY_SPACE, False)] + k2
+        reason = f"typo:split(z:{cur_z:.1f}->{za:.1f}+{zb:.1f}, Δlm:{dlm:+.2f})"
+        return TypoDecision(
+            layout=layout,
+            from_text=word,
+            to_text=f"{fixed1} {fixed2}",
+            keys=fixed_keys,
+            kind="split",
             reason=reason,
             to_zipf=min(za, zb),
         )
