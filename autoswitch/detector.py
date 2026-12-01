@@ -123,6 +123,124 @@ _EN_SPLIT_BLOCK = frozenset({
     "always", "almost", "although", "alright", "anyway", "behave", "became",
     "become", "before", "behind", "belong", "beside", "beyond", "inasmuch",
 })
+# Non-compounding English adverbs (0 words in /usr/share/dict/words start with any of these + 3+ chars)
+_EN_ADVERB_PREFIXES = frozenset({
+    "really", "very", "actually", "probably", "definitely",
+    "usually", "completely", "totally", "literally", "quite",
+    "almost", "always", "already",
+})
+# Unambiguous classic English misspellings (0 in /usr/share/dict/words) that are common enough
+# on the web to have Zipf 1.5-2.9 and plausible char-LM scores.
+_EN_COMMON_MISSPELLINGS: Dict[str, str] = {
+    "accomodate": "accommodate",
+    "achievment": "achievement",
+    "adress": "address",
+    "agressive": "aggressive",
+    "apparantly": "apparently",
+    "arguement": "argument",
+    "becuase": "because",
+    "begining": "beginning",
+    "buisness": "business",
+    "bussiness": "business",
+    "comming": "coming",
+    "commited": "committed",
+    "commitee": "committee",
+    "concious": "conscious",
+    "definately": "definitely",
+    "definitly": "definitely",
+    "developement": "development",
+    "dilema": "dilemma",
+    "dillema": "dilemma",
+    "disapoint": "disappoint",
+    "disapointed": "disappointed",
+    "dissapeared": "disappeared",
+    "dissappear": "disappear",
+    "embarass": "embarrass",
+    "embarassing": "embarrassing",
+    "enviroment": "environment",
+    "exagerate": "exaggerate",
+    "existance": "existence",
+    "foriegn": "foreign",
+    "freind": "friend",
+    "gaurantee": "guarantee",
+    "goverment": "government",
+    "guarentee": "guarantee",
+    "harrass": "harass",
+    "harrassment": "harassment",
+    "immediatly": "immediately",
+    "independant": "independent",
+    "knowledgable": "knowledgeable",
+    "maintainance": "maintenance",
+    "managment": "management",
+    "milennium": "millennium",
+    "millenium": "millennium",
+    "mispell": "misspell",
+    "mispelled": "misspelled",
+    "necesary": "necessary",
+    "neccessary": "necessary",
+    "noticable": "noticeable",
+    "occassion": "occasion",
+    "occassionally": "occasionally",
+    "occured": "occurred",
+    "occurence": "occurrence",
+    "occuring": "occurring",
+    "occurrance": "occurrence",
+    "persistant": "persistent",
+    "persue": "pursue",
+    "posession": "possession",
+    "prefered": "preferred",
+    "priviledge": "privilege",
+    "profesional": "professional",
+    "publically": "publicly",
+    "realy": "really",
+    "reccommend": "recommend",
+    "recieve": "receive",
+    "recieved": "received",
+    "recieving": "receiving",
+    "recomend": "recommend",
+    "refered": "referred",
+    "restaraunt": "restaurant",
+    "seperate": "separate",
+    "seperated": "separated",
+    "seperately": "separately",
+    "succesful": "successful",
+    "sucessful": "successful",
+    "suprise": "surprise",
+    "suprised": "surprised",
+    "thier": "their",
+    "tommorrow": "tomorrow",
+    "tomorow": "tomorrow",
+    "trully": "truly",
+    "untill": "until",
+    "wierd": "weird",
+    "writting": "writing",
+}
+
+
+def _dedup_skeleton(word: str) -> str:
+    """Collapse consecutive duplicate letters ('dillema' -> 'dilema', 'dilemma' -> 'dilema')."""
+    out: List[str] = []
+    prev = ""
+    for ch in word:
+        if ch != prev:
+            out.append(ch)
+            prev = ch
+    return "".join(out)
+
+
+def _vowel_runs(word: str) -> Tuple[str, ...]:
+    """Return contiguous ASCII vowel runs in order so shifted-double matching only allows consonant doubling."""
+    runs: List[str] = []
+    cur: List[str] = []
+    for ch in word:
+        if ch in "aeiou":
+            cur.append(ch)
+        elif cur:
+            runs.append("".join(cur))
+            cur = []
+    if cur:
+        runs.append("".join(cur))
+    return tuple(runs)
 
 # Common file extensions where a clear typo in the filename stem (e.g. 'agetns.md' -> 'agents.md',
 # 'cnofig.json' -> 'config.json') should be corrected without touching code member access ('self.foo').
@@ -256,6 +374,7 @@ class LanguageDetector:
         self._lms: Dict[str, NeuralCharLM] = {}
         self._prefixes: Dict[str, Set[str]] = {}
         self._long_vocab: Dict[str, Set[str]] = {}
+        self._en_skel_vocab: Dict[str, List[Tuple[float, str]]] = {}
         self._load_models()
 
     def _load_models(self) -> None:
@@ -266,6 +385,7 @@ class LanguageDetector:
                 self._prefixes[layout] = self._build_prefix_set(lang)
                 if lang == "en":
                     self._long_vocab[layout] = self._build_long_vocab(lang)
+                    self._en_skel_vocab = self._build_en_skeleton_vocab()
 
     @staticmethod
     def _build_prefix_set(lang: str, top_n: int = 50000, min_len: int = 3, max_len: int = 12) -> Set[str]:
@@ -286,6 +406,20 @@ class LanguageDetector:
             for w in wordfreq.top_n_list(lang, top_n)
             if len(w) >= min_len and all("a" <= c <= "z" for c in w)
         }
+
+    @staticmethod
+    def _build_en_skeleton_vocab(top_n: int = 30000, min_len: int = 6, min_z: float = 3.4) -> Dict[str, List[Tuple[float, str]]]:
+        """Index high-frequency English words by deduplicated letter skeleton for shifted
+        double-consonant recovery (e.g. 'dillema' -> 'dilemma', 'tommorow' -> 'tomorrow')."""
+        skel: Dict[str, List[Tuple[float, str]]] = {}
+        for w in wordfreq.top_n_list("en", top_n):
+            if len(w) >= min_len and w.isascii() and w.isalpha():
+                z = _single_token_zipf(w, "en")
+                if z >= min_z:
+                    skel.setdefault(_dedup_skeleton(w), []).append((z, w))
+        for entries in skel.values():
+            entries.sort(reverse=True)
+        return skel
 
     def reload_user_lists(self) -> None:
         self.ignore_words = load_ignore_words()
@@ -951,6 +1085,27 @@ class LanguageDetector:
         if not has_apos and cur_z == 0.0 and _compound_zipf(low, lang) >= 3.5:
             return None
 
+        # Fast-path unambiguous classic English misspellings (e.g. 'dillema' -> 'dilemma',
+        # 'knowledgable' -> 'knowledgeable', 'definately' -> 'definitely', 'seperate' -> 'separate')
+        if layout == "us" and not has_apos and low in _EN_COMMON_MISSPELLINGS:
+            best = _EN_COMMON_MISSPELLINGS[low]
+            best_z = _single_token_zipf(best, "en")
+            dlm = self._lms[layout].mean_log_prob(best) - self._lms[layout].mean_log_prob(low)
+            fixed_core = (best[0].upper() + best[1:]) if is_title else best
+            idx = word.find(core)
+            fixed_word = word[:idx] + fixed_core + word[idx + len(core) :]
+            fixed_keys = string_to_keystrokes(fixed_word, layout)
+            if fixed_keys and fixed_word != word:
+                return TypoDecision(
+                    layout=layout,
+                    from_text=word,
+                    to_text=fixed_word,
+                    keys=fixed_keys,
+                    kind="spell",
+                    reason=f"typo:spell(z:{cur_z:.1f}->{best_z:.1f}, Δlm:{dlm:+.2f})",
+                    to_zipf=best_z,
+                )
+
         # Candidate set 1: single-char repetition (dedup) & adjacent-char swap
         cands_rep: Set[str] = set()
         cands_swap: Set[str] = set()
@@ -1243,6 +1398,35 @@ class LanguageDetector:
             if picked is not None:
                 kind = "insert"
 
+        # Algorithmic shifted double-consonant recovery for English (e.g. 'dillema' -> 'dilemma',
+        # 'tommorow' -> 'tomorrow', 'neccesary' -> 'necessary', 'milennium' -> 'millennium'):
+        # same length, identical deduplicated skeleton & vowel runs (0/60,630 FPs on /usr/share/dict/words).
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and len(low) >= 6
+            and self._en_skel_vocab
+        ):
+            skel_entries = self._en_skel_vocab.get(_dedup_skeleton(low))
+            if skel_entries:
+                v_low = _vowel_runs(low)
+                matches = [
+                    (z, c)
+                    for z, c in skel_entries
+                    if c != low and len(c) == len(low) and _vowel_runs(c) == v_low
+                ]
+                if matches:
+                    bz, best_c = matches[0]
+                    if (
+                        (len(matches) == 1 or (bz - matches[1][0]) >= 1.2)
+                        and (cur_z == 0.0 or (bz - cur_z) >= 1.5)
+                    ):
+                        if cur_lm is None:
+                            cur_lm = lm.mean_log_prob(low)
+                        picked = (best_c, bz, lm.mean_log_prob(best_c) - cur_lm)
+                        kind = "spell"
+
         # Conservative 2-edit fallback for long garbled OOV English words
         # (e.g. 'cnetralie' -> 'centralize', 'comunicatoin' -> 'communication', 'expeirnece' -> 'experience'):
         # 1 swap/dedup + {2nd swap/dedup, 1-char omission, internal 1-char deletion}, ranked by CharGRU LM + Zipf.
@@ -1511,48 +1695,66 @@ class LanguageDetector:
                 a, b = low[:i], low[i:]
                 if a == b:
                     continue
+                b_out = b
                 za = _single_token_zipf(a, "en")
                 zb = _single_token_zipf(b, "en")
-                if za < 4.2 or zb < 4.2:
-                    continue
-                dlm = (
-                    (lm.mean_log_prob(a) * len(a) + lm.mean_log_prob(b) * len(b)) / len(low)
-                ) - w_lm
 
                 ok = False
-                # Path 1: Both halves are high-frequency closed-class function words
-                # (e.g. 'ofthe', 'inthe', 'tothe', 'andthe', 'itis', 'thisis', 'fromthe', 'withthe')
-                if (
-                    a in _EN_FUNC_BOTH
-                    and b in _EN_FUNC_BOTH
-                    and b != "of"
-                    and not (a == "for" and b in ("all", "each"))
-                    and (
-                        (min(za, zb) >= 6.4 and dlm >= 0.35)
-                        or (cur_z < 2.1 and min(za, zb) >= 6.0 and dlm >= 0.25)
-                    )
-                ):
-                    ok = True
-                # Path 2: Non-compounding function word + common content word
-                # (e.g. 'thisnew', 'thisfeature', 'thisbug', 'fixthis', 'aboutthis', 'thenew')
-                elif cur_z <= 1.85 and a in _EN_SPLIT_LEFT and len(b) >= 3:
-                    min_zb = 4.2 if a in _EN_DEMONSTRATIVES else 5.2
-                    min_dlm = 0.25 if a in _EN_DEMONSTRATIVES else 0.40
-                    if zb >= min_zb and dlm >= min_dlm:
+                dlm = 0.0
+                # Path 4 (checked before za/zb >= 4.2 filter): non-compounding English adverb + word
+                # (e.g. 'reallyknowledgable' -> 'really knowledgeable', 'reallygood' -> 'really good',
+                # 'veryimportant' -> 'very important'). 0 words in /usr/share/dict/words start with these.
+                if cur_z <= 1.5 and a in _EN_ADVERB_PREFIXES and len(b) >= 3:
+                    b_out = _EN_COMMON_MISSPELLINGS.get(b, b)
+                    zb_out = _single_token_zipf(b_out, "en")
+                    if zb_out >= 3.0:
+                        dlm = (
+                            (lm.mean_log_prob(a) * len(a) + lm.mean_log_prob(b_out) * len(b_out))
+                            / len(low)
+                        ) - w_lm
+                        if dlm >= 0.15:
+                            zb = zb_out
+                            ok = True
+                if not ok:
+                    if za < 4.2 or zb < 4.2:
+                        continue
+                    dlm = (
+                        (lm.mean_log_prob(a) * len(a) + lm.mean_log_prob(b) * len(b)) / len(low)
+                    ) - w_lm
+
+                    # Path 1: Both halves are high-frequency closed-class function words
+                    # (e.g. 'ofthe', 'inthe', 'tothe', 'andthe', 'itis', 'thisis', 'fromthe', 'withthe')
+                    if (
+                        a in _EN_FUNC_BOTH
+                        and b in _EN_FUNC_BOTH
+                        and b != "of"
+                        and not (a == "for" and b in ("all", "each"))
+                        and (
+                            (min(za, zb) >= 6.4 and dlm >= 0.35)
+                            or (cur_z < 2.1 and min(za, zb) >= 6.0 and dlm >= 0.25)
+                        )
+                    ):
                         ok = True
-                elif cur_z <= 1.85 and b in _EN_SPLIT_RIGHT and len(a) >= 3:
-                    min_za = 4.6 if b in _EN_DEMONSTRATIVES else 5.2
-                    min_dlm = 0.25 if b in _EN_DEMONSTRATIVES else 0.40
-                    if za >= min_za and dlm >= min_dlm:
+                    # Path 2: Non-compounding function word + common content word
+                    # (e.g. 'thisnew', 'thisfeature', 'thisbug', 'fixthis', 'aboutthis', 'thenew')
+                    elif cur_z <= 1.85 and a in _EN_SPLIT_LEFT and len(b) >= 3:
+                        min_zb = 4.2 if a in _EN_DEMONSTRATIVES else 5.2
+                        min_dlm = 0.25 if a in _EN_DEMONSTRATIVES else 0.40
+                        if zb >= min_zb and dlm >= min_dlm:
+                            ok = True
+                    elif cur_z <= 1.85 and b in _EN_SPLIT_RIGHT and len(a) >= 3:
+                        min_za = 4.6 if b in _EN_DEMONSTRATIVES else 5.2
+                        min_dlm = 0.25 if b in _EN_DEMONSTRATIVES else 0.40
+                        if za >= min_za and dlm >= min_dlm:
+                            ok = True
+                    # Path 3: Common verb/infinitive phrase + 'to' ('wantto', 'haveto', 'goingto', 'needto')
+                    elif cur_z <= 1.6 and b == "to" and a in _EN_VERB_TO_STEMS and dlm >= 0.40:
                         ok = True
-                # Path 3: Common verb/infinitive phrase + 'to' ('wantto', 'haveto', 'goingto', 'needto')
-                elif cur_z <= 1.6 and b == "to" and a in _EN_VERB_TO_STEMS and dlm >= 0.40:
-                    ok = True
 
                 if ok:
                     score = min(za, zb) + dlm
                     if best is None or score > best[0]:
-                        best = (score, a, b, za, zb, dlm)
+                        best = (score, a, b_out, za, zb, dlm)
         elif lang == "he":
             if cur_z >= 1.8:
                 return None

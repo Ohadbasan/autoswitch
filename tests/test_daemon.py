@@ -1164,13 +1164,23 @@ class TestDaemonPassthrough(unittest.TestCase):
 
         # 3c) Hebrew long insertion fix ('איחנטרקציה' -> 'אינטרקציה') and zero overcorrection on 'הוטרגת'
         desktop3c, daemon3c = self._make_daemon("il")
-        for w in "אני אגיד עוד משהו שכל איחנטרקציה היום הוטרגת".split():
+        for w in "אני אגיד עוד משהו שכל איחנטרקציה היום הוטרגת ככבר".split():
             daemon3c.process_events(_tap_keystrokes(desktop3c, string_to_keystrokes(w, "il"), trailing_space=True))
         self.assertEqual(
             desktop3c.text,
-            "אני אגיד עוד משהו שכל אינטרקציה היום הוטרגת ",
+            "אני אגיד עוד משהו שכל אינטרקציה היום הוטרגת כבר ",
         )
         self.assertEqual(desktop3c.layout, "il")
+
+        # 3d) Shifted double-consonant ('dillema' -> 'dilemma') + adverb split+spelling ('reallyknowledgable' -> 'really knowledgeable')
+        desktop3d, daemon3d = self._make_daemon("us")
+        for w in "if there is a dillema explain to me what tit is, otherwise i'm not reallyknowledgable about this am i".split():
+            daemon3d.process_events(_tap_keystrokes(desktop3d, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(
+            desktop3d.text,
+            "if there is a dilemma explain to me what tit is, otherwise i'm not really knowledgeable about this am i ",
+        )
+        self.assertEqual(desktop3d.layout, "us")
 
         # 4) Alt+Enter fixes 'senstence:' cleanly and preserves Alt+Enter shortcut with zero stuck keys
         desktop4, daemon4 = self._make_daemon("us")
