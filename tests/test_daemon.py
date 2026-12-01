@@ -1182,6 +1182,20 @@ class TestDaemonPassthrough(unittest.TestCase):
         )
         self.assertEqual(desktop3d.layout, "us")
 
+        # 3e) Shift rollover ('correcT:' -> 'correct:', 'THis' -> 'This', 'hellO!' -> 'hello!', 'reallY?' -> 'really?')
+        #     + anchored 2-edit ('maintentce' -> 'maintenance') while keeping 'prompt2bot' and 'ui' untouched
+        desktop3e, daemon3e = self._make_daemon("us")
+        for w in "did not correcT: prompt2bot ui maintentce THis".split():
+            daemon3e.process_events(_tap_keystrokes(desktop3e, string_to_keystrokes(w, "us"), trailing_space=True))
+        daemon3e.process_events(_tap_keystrokes(desktop3e, string_to_keystrokes("reallY?", "us"), trailing_space=False))
+        daemon3e.process_events(self._type_spaces(desktop3e, 1))
+        daemon3e.process_events(_tap_keystrokes(desktop3e, string_to_keystrokes("hellO!", "us"), trailing_space=False))
+        self.assertEqual(
+            desktop3e.text,
+            "did not correct: prompt2bot ui maintenance This really? hello!",
+        )
+        self.assertEqual(desktop3e.layout, "us")
+
         # 4) Alt+Enter fixes 'senstence:' cleanly and preserves Alt+Enter shortcut with zero stuck keys
         desktop4, daemon4 = self._make_daemon("us")
         evs4 = _tap_keystrokes(desktop4, string_to_keystrokes("senstence:", "us"), trailing_space=False)

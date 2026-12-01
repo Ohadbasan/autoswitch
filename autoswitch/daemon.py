@@ -1154,7 +1154,9 @@ class AutoSwitchDaemon:
                 typo = (
                     preferred_typo
                     if preferred_typo is not None
-                    else self.detector.suggest_minor_typo(keys, current_layout)
+                    else self.detector.suggest_minor_typo(
+                        keys, current_layout, trigger_shift=trigger.shift
+                    )
                 )
                 if typo is None:
                     typo = self.detector.suggest_missing_space_typo(keys, current_layout)

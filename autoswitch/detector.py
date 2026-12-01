@@ -171,6 +171,8 @@ _EN_COMMON_MISSPELLINGS: Dict[str, str] = {
     "independant": "independent",
     "knowledgable": "knowledgeable",
     "maintainance": "maintenance",
+    "maintenace": "maintenance",
+    "maintenence": "maintenance",
     "managment": "management",
     "milennium": "millennium",
     "millenium": "millennium",
@@ -241,6 +243,59 @@ def _vowel_runs(word: str) -> Tuple[str, ...]:
     if cur:
         runs.append("".join(cur))
     return tuple(runs)
+
+
+def _dl_le2(a: str, b: str) -> int:
+    """Fast banded Damerau-Levenshtein distance capped at 3 (returns 0, 1, 2, or 3 if >2)."""
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 2:
+        return 3
+    i = 0
+    m = min(la, lb)
+    while i < m and a[i] == b[i]:
+        i += 1
+    if i == la == lb:
+        return 0
+    a, b = a[i:], b[i:]
+    la, lb = len(a), len(b)
+    while la > 0 and lb > 0 and a[la - 1] == b[lb - 1]:
+        la -= 1
+        lb -= 1
+    a, b = a[:la], b[:lb]
+    if la == 0:
+        return lb if lb <= 2 else 3
+    if lb == 0:
+        return la if la <= 2 else 3
+    prev2: Optional[List[int]] = None
+    prev1 = list(range(lb + 1))
+    for i in range(1, la + 1):
+        cur = [i] + [3] * lb
+        ai = a[i - 1]
+        row_min = i
+        j_hi = min(lb, i + 2)
+        for j in range(max(1, i - 2), j_hi + 1):
+            v = prev1[j - 1] + (0 if ai == b[j - 1] else 1)
+            if prev1[j] + 1 < v:
+                v = prev1[j] + 1
+            if cur[j - 1] + 1 < v:
+                v = cur[j - 1] + 1
+            if (
+                prev2 is not None
+                and i > 1
+                and j > 1
+                and ai == b[j - 2]
+                and a[i - 2] == b[j - 1]
+                and prev2[j - 2] + 1 < v
+            ):
+                v = prev2[j - 2] + 1
+            cur[j] = v
+            if v < row_min:
+                row_min = v
+        if row_min > 2:
+            return 3
+        prev2 = prev1
+        prev1 = cur
+    return prev1[lb] if prev1[lb] <= 2 else 3
 
 # Common file extensions where a clear typo in the filename stem (e.g. 'agetns.md' -> 'agents.md',
 # 'cnofig.json' -> 'config.json') should be corrected without touching code member access ('self.foo').
@@ -375,6 +430,7 @@ class LanguageDetector:
         self._prefixes: Dict[str, Set[str]] = {}
         self._long_vocab: Dict[str, Set[str]] = {}
         self._en_skel_vocab: Dict[str, List[Tuple[float, str]]] = {}
+        self._en_anchor_vocab: Dict[Tuple[str, int], List[Tuple[str, float]]] = {}
         self._load_models()
 
     def _load_models(self) -> None:
@@ -385,7 +441,7 @@ class LanguageDetector:
                 self._prefixes[layout] = self._build_prefix_set(lang)
                 if lang == "en":
                     self._long_vocab[layout] = self._build_long_vocab(lang)
-                    self._en_skel_vocab = self._build_en_skeleton_vocab()
+                    self._en_skel_vocab, self._en_anchor_vocab = self._build_en_typo_indexes()
 
     @staticmethod
     def _build_prefix_set(lang: str, top_n: int = 50000, min_len: int = 3, max_len: int = 12) -> Set[str]:
@@ -408,18 +464,24 @@ class LanguageDetector:
         }
 
     @staticmethod
-    def _build_en_skeleton_vocab(top_n: int = 30000, min_len: int = 6, min_z: float = 3.4) -> Dict[str, List[Tuple[float, str]]]:
-        """Index high-frequency English words by deduplicated letter skeleton for shifted
-        double-consonant recovery (e.g. 'dillema' -> 'dilemma', 'tommorow' -> 'tomorrow')."""
+    def _build_en_typo_indexes(
+        top_n: int = 30000,
+    ) -> Tuple[Dict[str, List[Tuple[float, str]]], Dict[Tuple[str, int], List[Tuple[str, float]]]]:
+        """Build two compact O(1) English typo indexes in a single pass over top_n words:
+        1) Deduplicated letter skeleton index for shifted double-consonant recovery ('dillema' -> 'dilemma').
+        2) (prefix3, length) anchored index for internal 2-edit recovery ('maintentce' -> 'maintenance')."""
         skel: Dict[str, List[Tuple[float, str]]] = {}
+        anchor: Dict[Tuple[str, int], List[Tuple[str, float]]] = {}
         for w in wordfreq.top_n_list("en", top_n):
-            if len(w) >= min_len and w.isascii() and w.isalpha():
+            if len(w) >= 6 and w.isascii() and w.isalpha():
                 z = _single_token_zipf(w, "en")
-                if z >= min_z:
+                if z >= 3.4:
                     skel.setdefault(_dedup_skeleton(w), []).append((z, w))
+                    if len(w) >= 7 and z >= 3.8:
+                        anchor.setdefault((w[:3], len(w)), []).append((w, z))
         for entries in skel.values():
             entries.sort(reverse=True)
-        return skel
+        return skel, anchor
 
     def reload_user_lists(self) -> None:
         self.ignore_words = load_ignore_words()
@@ -980,6 +1042,7 @@ class LanguageDetector:
         self,
         keys: List[KeyStroke],
         layout: str,
+        trigger_shift: bool = False,
     ) -> Optional[TypoDecision]:
         """Minimal, high-precision single-char typo correction within the current layout:
         1) single-char repetition (e.g. 'thhe' -> 'the', 'helllo' -> 'hello', 'שלוום' -> 'שלום')
@@ -997,12 +1060,68 @@ class LanguageDetector:
             return None
         if any(c in NON_PROSE_CHARS for c in word) or word.startswith("-"):
             return None
-        if layout == "us" and (_is_camel_case(word) or word.isupper()):
-            return None
 
         lang = LAYOUT_TO_LANG[layout]
         core = _strip_outer_punct(word, layout)
         if len(core) < 3:
+            return None
+
+        # Accidental Shift rollover in English:
+        # 1) Pressing Shift 1 key early before shifted trailing punctuation (':' / '"' / ')' / '!' / '?'):
+        #    e.g. 'correcT:' -> 'correct:', 'CorrecT:' -> 'Correct:', 'hellO!' -> 'hello!', 'don'T:' -> 'don't:'
+        # 2) Holding Shift 1 key too long at word start:
+        #    e.g. 'THis' -> 'This', 'HEllo' -> 'Hello', 'THe' -> 'The' (skipping acronym plurals like 'TVs', 'IDs', 'MHz')
+        if (
+            layout == "us"
+            and not word.isupper()
+            and _is_clean_script_token(core, lang)
+            and not any(c in '-"' for c in core)
+            and word.lower() not in self.ignore_words
+            and core.lower() not in self.ignore_words
+        ):
+            idx = word.find(core)
+            trail = word[idx + len(core) :]
+            followed_by_shifted_punct = (bool(trail) and trail[0] in ':")!?') or (
+                not trail and trigger_shift
+            )
+            fixed_case_core: Optional[str] = None
+            min_case_z = 3.6
+            if (
+                followed_by_shifted_punct
+                and core[-1].isupper()
+                and (
+                    core[:-1].islower()
+                    or (len(core) >= 4 and core[0].isupper() and core[1:-1].islower())
+                )
+            ):
+                fixed_case_core = core[:-1] + core[-1].lower()
+                min_case_z = 3.6
+            elif (
+                core[0].isupper()
+                and core[1].isupper()
+                and core[2:].islower()
+                and (len(core) >= 4 or core[-1] not in "sz")
+                and not (len(core) == 4 and core.endswith("es"))
+            ):
+                fixed_case_core = core[0] + core[1:].lower()
+                min_case_z = 4.5
+            if fixed_case_core is not None and fixed_case_core != core:
+                case_z = _single_token_zipf(core.lower(), "en")
+                if case_z >= min_case_z:
+                    fixed_word = word[:idx] + fixed_case_core + trail
+                    fixed_keys = string_to_keystrokes(fixed_word, layout)
+                    if fixed_keys and fixed_word != word:
+                        return TypoDecision(
+                            layout=layout,
+                            from_text=word,
+                            to_text=fixed_word,
+                            keys=fixed_keys,
+                            kind="case",
+                            reason=f"typo:case(shift-rollover, z:{case_z:.1f})",
+                            to_zipf=case_z,
+                        )
+
+        if layout == "us" and (_is_camel_case(word) or word.isupper()):
             return None
         # Support typos in dotted filename stems (e.g. 'agetns.md' -> 'agents.md', 'cnofig.json' -> 'config.json')
         # while never touching code member access ('self.foo', 'os.path') or valid filenames ('daemon.py').
@@ -1492,6 +1611,41 @@ class LanguageDetector:
                             _, best_z_2e, dlm_2e, best_2e = scored_2e[0]
                             picked = (best_2e, best_z_2e, dlm_2e)
                             kind = "edit2"
+
+        # Anchored internal 2-edit Damerau-Levenshtein fallback for long OOV English words
+        # (e.g. 'maintentce' -> 'maintenance', 'senstrence' -> 'sentence'):
+        # requires matching >= 3-char prefix AND >= 2-char suffix (all edits strictly internal),
+        # high-frequency target (z >= 3.8), clean target LM (>= -2.00), and strong Δlm (>= 0.32).
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and len(low) >= 9
+            and cur_z == 0.0
+            and self._en_anchor_vocab
+        ):
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -2.05:
+                pref3 = low[:3]
+                suf2 = low[-2:]
+                scored_anch: List[Tuple[float, float, float, str]] = []
+                for dl in (-2, -1, 0, 1, 2):
+                    for c, z in self._en_anchor_vocab.get((pref3, len(low) + dl), ()):
+                        if c[-2:] != suf2:
+                            continue
+                        d = _dl_le2(low, c)
+                        if d <= 2:
+                            clm = lm.mean_log_prob(c)
+                            dlm = clm - cur_lm
+                            if clm >= -2.00 and dlm >= 0.32:
+                                scored_anch.append((clm + self.zipf_weight * z - 0.25 * d, z, dlm, c))
+                if scored_anch:
+                    scored_anch.sort(reverse=True)
+                    if len(scored_anch) == 1 or (scored_anch[0][0] - scored_anch[1][0]) >= 0.45:
+                        _, best_z_a, dlm_a, best_a = scored_anch[0]
+                        picked = (best_a, best_z_a, dlm_a)
+                        kind = "edit2"
 
         if picked is None:
             return None
