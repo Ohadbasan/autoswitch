@@ -69,6 +69,16 @@ _OUTER_LEAD_IL = set('(["{')
 _OUTER_TRAIL_US = set('.,!?;:)]}"\'')
 _OUTER_TRAIL_IL = set('.,!?;:)]}"')
 
+# Common file extensions where a clear typo in the filename stem (e.g. 'agetns.md' -> 'agents.md',
+# 'cnofig.json' -> 'config.json') should be corrected without touching code member access ('self.foo').
+_FILE_EXTENSIONS = frozenset({
+    "md", "txt", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs",
+    "json", "jsonc", "yaml", "yml", "toml", "html", "css", "scss",
+    "sql", "csv", "xml", "sh", "rs", "go", "rb", "java", "kt", "swift",
+    "c", "cpp", "h", "hpp", "php", "lua", "pdf", "png", "jpg", "jpeg",
+    "svg", "webp", "env", "log", "cfg", "ini", "conf",
+})
+
 
 @dataclass(frozen=True)
 class CandidateScore:
@@ -190,6 +200,7 @@ class LanguageDetector:
         self._models_dir = models_dir
         self._lms: Dict[str, NeuralCharLM] = {}
         self._prefixes: Dict[str, Set[str]] = {}
+        self._long_vocab: Dict[str, Set[str]] = {}
         self._load_models()
 
     def _load_models(self) -> None:
@@ -198,6 +209,8 @@ class LanguageDetector:
             if path.is_file():
                 self._lms[layout] = NeuralCharLM(path)
                 self._prefixes[layout] = self._build_prefix_set(lang)
+                if lang == "en":
+                    self._long_vocab[layout] = self._build_long_vocab(lang)
 
     @staticmethod
     def _build_prefix_set(lang: str, top_n: int = 50000, min_len: int = 3, max_len: int = 12) -> Set[str]:
@@ -209,6 +222,15 @@ class LanguageDetector:
             for k in range(min_len, n + 1):
                 prefs.add(w[:k])
         return prefs
+
+    @staticmethod
+    def _build_long_vocab(lang: str, top_n: int = 80000, min_len: int = 7) -> Set[str]:
+        """Build an O(1) lookup set of attested long words for conservative 2-edit typo recovery."""
+        return {
+            w
+            for w in wordfreq.top_n_list(lang, top_n)
+            if len(w) >= min_len and all("a" <= c <= "z" for c in w)
+        }
 
     def reload_user_lists(self) -> None:
         self.ignore_words = load_ignore_words()
@@ -419,6 +441,122 @@ class LanguageDetector:
             to_zipf=best_target.zipf,
         )
 
+    def detect_sequence(
+        self,
+        word_keys: List[List[KeyStroke]],
+        current_layout: str,
+        available_layouts: List[str],
+        context_words: int = 0,
+    ) -> Optional[SwitchDecision]:
+        """Joint Bayesian multi-word sequence detection (Sequential Probability Ratio Test).
+        Catches 2- or 3-word phrases where each individual word leans toward another layout
+        below the single-word threshold (e.g. 'guss purr' -> 'עודד פורר', 'nh pv' -> 'מי פה',
+        'vo pv' -> 'הם פה', 'ha kv' -> 'יש לה', 'tnt ctv' -> 'אמא באה'), while protecting
+        repeated words ('ha ha', 'go go') and real bilingual transitions ('cat purr')."""
+        k = len(word_keys)
+        if k < 2 or current_layout not in self._lms:
+            return None
+
+        cur_texts: List[str] = []
+        cur_scores: List[CandidateScore] = []
+        for keys in word_keys:
+            if len(keys) < self.min_word_length or len(keys) > 40:
+                return None
+            text = render_keystrokes(keys, current_layout)
+            if not text:
+                return None
+            if any(c in NON_PROSE_CHARS for c in text) or text.startswith("-"):
+                return None
+            if text.lower() in self.ignore_words:
+                return None
+            if current_layout == "us" and _is_camel_case(text):
+                return None
+            core = _strip_outer_punct(text, current_layout)
+            if core.lower() in self.ignore_words:
+                return None
+            cur_texts.append(text)
+            cur_scores.append(self.score_candidate(text, current_layout))
+
+        # Repeated identical words ('ha ha', 'go go', 'purr purr') are not independent observations
+        if len({t.lower() for t in cur_texts}) < 2:
+            return None
+
+        best_layout: Optional[str] = None
+        best_tgt_texts: List[str] = []
+        best_joint_delta = 0.0
+        best_min_zipf = 0.0
+
+        for layout in available_layouts:
+            if layout == current_layout or layout not in self._lms:
+                continue
+
+            tgt_texts: List[str] = []
+            deltas: List[float] = []
+            word_pens: List[float] = []
+            min_tgt_zipf = 99.0
+            valid = True
+
+            for keys, cur_sc in zip(word_keys, cur_scores):
+                tgt_text = render_keystrokes(keys, layout)
+                if not tgt_text or tgt_text == cur_sc.text:
+                    valid = False
+                    break
+                tgt_core = _strip_outer_punct(tgt_text, layout)
+                if len(tgt_core) < self.min_word_length:
+                    valid = False
+                    break
+                tgt_sc = self.score_candidate(tgt_text, layout)
+                if tgt_sc.zipf == 0.0 or tgt_sc.lm_score < -3.8:
+                    valid = False
+                    break
+                delta = tgt_sc.total - cur_sc.total
+                if delta <= 0.0:
+                    valid = False
+                    break
+
+                wp = 0.0
+                if len(tgt_core) == 2:
+                    wp += 0.65
+                if cur_sc.zipf > 2.4:
+                    wp += (cur_sc.zipf - 2.4) * 0.40
+                if cur_sc.zipf >= 3.5 and cur_sc.lm_score >= -3.25:
+                    wp += 1.40
+
+                tgt_texts.append(tgt_text)
+                deltas.append(delta)
+                word_pens.append(wp)
+                if tgt_sc.zipf < min_tgt_zipf:
+                    min_tgt_zipf = tgt_sc.zipf
+
+            if not valid:
+                continue
+
+            joint_delta = sum(deltas)
+            required = (
+                self.switch_margin
+                + (sum(word_pens) / k)
+                + (1.45 if context_words >= 1 else 0.0)
+            )
+            if joint_delta >= required and max(deltas) >= 1.2 and joint_delta > best_joint_delta:
+                best_joint_delta = joint_delta
+                best_layout = layout
+                best_tgt_texts = tgt_texts
+                best_min_zipf = min_tgt_zipf
+
+        if best_layout is None:
+            return None
+
+        reason = f"seq-model(Δ={best_joint_delta:+.2f}, n={k})"
+        return SwitchDecision(
+            from_layout=current_layout,
+            to_layout=best_layout,
+            from_text=" ".join(cur_texts),
+            to_text=" ".join(best_tgt_texts),
+            reason=reason,
+            margin=best_joint_delta,
+            to_zipf=best_min_zipf,
+        )
+
     def detect_prefix(
         self,
         keys: List[KeyStroke],
@@ -539,8 +677,6 @@ class LanguageDetector:
 
             lp_tgt = self._lms[layout].prefix_mean_log_prob(eval_tgt)
             min_lp_tgt = (-3.85 if tgt_z >= 3.5 else -3.2) if is_short_il else -3.2
-            if lp_tgt < min_lp_tgt:
-                continue
 
             lm_delta = lp_tgt - lp_cur
             total_delta = (lp_tgt + self.zipf_weight * tgt_z) - (lp_cur + self.zipf_weight * (cur_z or 0.0))
@@ -548,20 +684,42 @@ class LanguageDetector:
             ctx_bump = 0.65 if effective_ctx >= 1 else 0.0
 
             if is_short_il:
-                if lm_delta < (2.2 + ctx_bump):
+                if lp_tgt < min_lp_tgt or lm_delta < (2.2 + ctx_bump):
                     continue
             else:
                 # Path A: pure neural prefix impossibility (fires mid-word even before target finishes)
-                path_a = (lp_cur <= -3.75) and (lm_delta >= (1.65 + ctx_bump))
+                path_a = (lp_tgt >= min_lp_tgt) and (lp_cur <= -3.75) and (lm_delta >= (1.65 + ctx_bump))
                 # Path B: high-frequency completed target word while current prefix is absent from top-50k
                 path_b = (
-                    (cur_z or 0.0) == 0.0
+                    (lp_tgt >= min_lp_tgt)
+                    and (cur_z or 0.0) == 0.0
                     and tgt_z >= 3.8
                     and lp_cur <= -3.25
                     and lm_delta >= (1.05 + 0.4 * ctx_bump)
                     and total_delta >= (4.2 + ctx_bump)
                 )
-                if not (path_a or path_b):
+                # Path C: complete attested target word whose full-word LM (with EOS) is natural
+                # while the current-layout prefix is catastrophically improbable (e.g. 'euabhr' -> 'קושניר',
+                # 'tfkx' -> 'אכלס', 'khcrni' -> 'ליברמן').
+                path_c = False
+                if (
+                    not (path_a or path_b)
+                    and (cur_z or 0.0) == 0.0
+                    and tgt_z >= 2.0
+                    and lp_tgt >= -3.7
+                    and (
+                        (len(eval_keys) >= 5 and lp_cur <= -4.2)
+                        or (len(eval_keys) == 4 and lp_cur <= -5.5)
+                    )
+                ):
+                    flm_tgt = self._lms[layout].mean_log_prob(eval_tgt)
+                    if flm_tgt >= -3.25:
+                        flm_cur = cur_lm.mean_log_prob(eval_cur)
+                        full_delta = (flm_tgt + self.zipf_weight * tgt_z) - flm_cur
+                        if full_delta >= (3.8 + ctx_bump):
+                            path_c = True
+                            total_delta = full_delta
+                if not (path_a or path_b or path_c):
                     continue
 
             if best_target is None or total_delta > best_target[4]:
@@ -622,10 +780,11 @@ class LanguageDetector:
             )
 
         # Multi-char prefix words: genuinely attested in to_layout and competitive with from_layout
-        return (
-            tgt_sc.zipf >= 3.5
-            and tgt_sc.lm_score >= -3.4
-            and (tgt_sc.total - cur_sc.total) >= -1.2
+        # (also allow less-common attested words/names when they already clearly favor to_layout).
+        delta = tgt_sc.total - cur_sc.total
+        return tgt_sc.lm_score >= -3.4 and (
+            (tgt_sc.zipf >= 3.5 and delta >= -1.2)
+            or (tgt_sc.zipf >= 2.0 and delta > 0.0)
         )
 
     def suggest_minor_typo(
@@ -654,7 +813,43 @@ class LanguageDetector:
 
         lang = LAYOUT_TO_LANG[layout]
         core = _strip_outer_punct(word, layout)
-        if len(core) < 3 or not _is_clean_script_token(core, lang):
+        if len(core) < 3:
+            return None
+        # Support typos in dotted filename stems (e.g. 'agetns.md' -> 'agents.md', 'cnofig.json' -> 'config.json')
+        # while never touching code member access ('self.foo', 'os.path') or valid filenames ('daemon.py').
+        if layout == "us" and core.count(".") == 1:
+            stem, ext = core.split(".")
+            if (
+                ext.lower() in _FILE_EXTENSIONS
+                and len(stem) >= 4
+                and not stem.isupper()
+                and not _is_camel_case(stem)
+                and _is_clean_script_token(stem, lang)
+                and not any(c in "'\"-" for c in stem)
+                and word.lower() not in self.ignore_words
+                and core.lower() not in self.ignore_words
+                and stem.lower() not in self.ignore_words
+                and _single_token_zipf(stem.lower(), lang) == 0.0
+            ):
+                stem_keys = string_to_keystrokes(stem, layout)
+                if stem_keys:
+                    stem_fix = self.suggest_minor_typo(stem_keys, layout)
+                    if stem_fix is not None and stem_fix.to_text != stem:
+                        idx = word.find(core)
+                        fixed_word = word[:idx] + stem_fix.to_text + "." + ext + word[idx + len(core) :]
+                        fixed_keys = string_to_keystrokes(fixed_word, layout)
+                        if fixed_keys and fixed_word != word:
+                            return TypoDecision(
+                                layout=layout,
+                                from_text=word,
+                                to_text=fixed_word,
+                                keys=fixed_keys,
+                                kind=stem_fix.kind,
+                                reason=stem_fix.reason,
+                                to_zipf=stem_fix.to_zipf,
+                            )
+            return None
+        if not _is_clean_script_token(core, lang):
             return None
         if any(c in '-"' for c in core):
             return None
@@ -740,24 +935,28 @@ class LanguageDetector:
             cands_omit.discard(low)
 
         # Candidate set 3: single-char insertion (e.g. adjacent-key fat-finger 'fierst' -> 'first',
-        # 'switcgh' -> 'switch', or anticipatory internal insertion on long OOV words like
-        # 'subsicriptions' -> 'subscriptions'). Restricted to OOV words, skipping index 0
-        # (protects tech prefixes like 'uinput'/'fstring' & Hebrew proclitics) and trailing 's'.
+        # 'switcgh' -> 'switch', 'dfidn't' -> 'didn't', or anticipatory internal insertion on long OOV
+        # words like 'subsicriptions' -> 'subscriptions'). Restricted to OOV words, skipping index 0
+        # on non-contraction words (protects tech prefixes like 'uinput'/'fstring' & Hebrew proclitics)
+        # and trailing 's'.
         cands_ins: Set[str] = set()
         cands_ins_long: Set[str] = set()
         key_pos = _KEY_POS.get(layout)
-        if not has_apos and len(low) >= 5 and cur_z == 0.0 and key_pos:
-            for i in range(1, len(low)):
+        if len(low) >= 5 and cur_z == 0.0 and key_pos:
+            start_i = 0 if has_apos else 1
+            for i in range(start_i, len(low)):
+                if low[i] == "'":
+                    continue
                 if layout == "us" and i == len(low) - 1 and low[i] == "s":
                     continue
-                adj_left = _keys_adjacent(low[i], low[i - 1], key_pos)
+                adj_left = (i > 0) and _keys_adjacent(low[i], low[i - 1], key_pos)
                 adj_right = (i + 1 < len(low)) and _keys_adjacent(low[i], low[i + 1], key_pos)
                 c = low[:i] + low[i + 1 :]
                 if c == low:
                     continue
                 if adj_left or adj_right:
                     cands_ins.add(c)
-                elif len(low) >= 8 and i < len(low) - 1:
+                elif not has_apos and len(low) >= 8 and 1 <= i < len(low) - 1:
                     cands_ins_long.add(c)
             cands_ins -= (cands_rep | cands_swap)
             cands_ins_long -= (cands_rep | cands_swap | cands_ins)
@@ -808,7 +1007,12 @@ class LanguageDetector:
             return best, best_z, dlm
 
         has_triple = any(low[i] == low[i + 1] == low[i + 2] for i in range(len(low) - 2))
-        min_z_rs = 4.6 if len(low) == 3 else 3.5
+        if len(low) == 3:
+            min_z_rs = 4.6
+        elif len(low) >= 8 and cur_z == 0.0 and not has_apos:
+            min_z_rs = 2.4
+        else:
+            min_z_rs = 3.5
         min_z_over_rs = 3.2 if len(low) == 3 else 2.6
         # Scale mean-log-prob delta inversely with word length for OOV/triple-letter typos so
         # long words like 'guaranteee' (len 10, Δlm=+0.11) aren't penalized for diluting a 1-char fix.
@@ -871,13 +1075,16 @@ class LanguageDetector:
             else:
                 min_z_ins = 3.8
             min_dlm_ins = max(0.10, 0.90 / len(low))
+            if has_apos:
+                min_z_ins = max(min_z_ins, 4.4)
+                min_dlm_ins = max(min_dlm_ins, 0.30)
             picked = _pick(
                 cands_ins,
                 min_z=min_z_ins,
                 min_gap=1.3,
                 min_z_over_cur=3.0,
                 min_dlm=min_dlm_ins,
-                allow_compound=True,
+                allow_compound=not has_apos,
             )
             if picked is not None:
                 kind = "insert"
@@ -892,6 +1099,56 @@ class LanguageDetector:
             )
             if picked is not None:
                 kind = "insert"
+
+        # Conservative 2-edit fallback for long garbled OOV English words
+        # (e.g. 'cnetralie' -> 'centralize', 'comunicatoin' -> 'communication', 'expeirnece' -> 'experience'):
+        # 1 swap/dedup + {2nd swap/dedup, 1-char omission, internal 1-char deletion}, ranked by CharGRU LM + Zipf.
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and len(low) >= 8
+            and cur_z == 0.0
+            and alpha
+        ):
+            long_vocab = self._long_vocab.get(layout)
+            if long_vocab:
+                if cur_lm is None:
+                    cur_lm = lm.mean_log_prob(low)
+                if cur_lm <= -2.15:
+                    cands_2e: Set[str] = set()
+                    drop_first = low[1:]
+                    for w1 in (cands_rep | cands_swap):
+                        for i in range(len(w1) - 1):
+                            c = (w1[:i] + w1[i + 1 :]) if w1[i] == w1[i + 1] else (w1[:i] + w1[i + 1] + w1[i] + w1[i + 2 :])
+                            if c in long_vocab and c != drop_first:
+                                cands_2e.add(c)
+                        for i in range(len(w1) + 1):
+                            pre, suf = w1[:i], w1[i:]
+                            for ch in alpha:
+                                c = pre + ch + suf
+                                if c in long_vocab and c != drop_first:
+                                    cands_2e.add(c)
+                        for i in range(1, len(w1) - 1):
+                            c = w1[:i] + w1[i + 1 :]
+                            if c in long_vocab and c != drop_first:
+                                cands_2e.add(c)
+                    cands_2e.discard(low)
+                    scored_2e: List[Tuple[float, float, float, str]] = []
+                    for c in cands_2e:
+                        z = _single_token_zipf(c, lang)
+                        if z < 2.3:
+                            continue
+                        clm = lm.mean_log_prob(c)
+                        dlm = clm - cur_lm
+                        if clm >= -2.10 and dlm >= 0.85:
+                            scored_2e.append((clm + self.zipf_weight * z, z, dlm, c))
+                    if scored_2e:
+                        scored_2e.sort(reverse=True)
+                        if len(scored_2e) == 1 or (scored_2e[0][0] - scored_2e[1][0]) >= 0.30:
+                            _, best_z_2e, dlm_2e, best_2e = scored_2e[0]
+                            picked = (best_2e, best_z_2e, dlm_2e)
+                            kind = "edit2"
 
         if picked is None:
             return None

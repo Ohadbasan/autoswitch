@@ -345,6 +345,19 @@ class TestDetector(unittest.TestCase):
             ("documenitation", "us", "documentation"),
             ("configurartion", "us", "configuration"),
             ("notificiations", "us", "notifications"),
+            ("dfidn't", "us", "didn't"),
+            ("fdidn't", "us", "didn't"),
+            ("can'yt", "us", "can't"),
+            ("shouldn'rt", "us", "shouldn't"),
+            ("agetns.md", "us", "agents.md"),
+            ("cnofig.json", "us", "config.json"),
+            ("servre.py", "us", "server.py"),
+            ("cnetralie", "us", "centralize"),
+            ("cnetralize", "us", "centralize"),
+            ("subscirptions", "us", "subscriptions"),
+            ("comunicatoin", "us", "communication"),
+            ("expeirnece", "us", "experience"),
+            ("senstence:", "us", "sentence:"),
             ("Teh", "us", "The"),
             ("Swtich,", "us", "Switch,"),
             ("שלוום", "il", "שלום"),
@@ -369,7 +382,9 @@ class TestDetector(unittest.TestCase):
             ("grok", "us"), ("plz", "us"), ("tbh", "us"), ("ctrl", "us"), ("HTTP", "us"),
             ("myVar", "us"), ("foo", "us"), ("שלוםםם", "il"), ("חחחח", "il"), ("סבבה", "il"),
             ("shouldn't", "us"), ("don't", "us"), ("uri's", "us"), ("hat's", "us"), ("her's", "us"),
-            ("app's", "us"), ("o'clock", "us"), ("y'all", "us"), ("ma'am", "us"),
+            ("app's", "us"), ("o'clock", "us"), ("y'all", "us"), ("ma'am", "us"), ("o'connor", "us"),
+            ("gsettings", "us"), ("daemon.py", "us"), ("pyproject.toml", "us"), ("README.md", "us"),
+            ("evdev.py", "us"), ("self.py", "us"), ("os.path", "us"),
             ("וואלה", "il"), ("אורי", "il"), ("לשום", "il"),
         ]
         for word, lay in must_keep:
@@ -441,6 +456,41 @@ class TestDetector(unittest.TestCase):
         for path in ["/new", "/etc", "/usr", "/var", "/bin", "/tmp", "/home"]:
             keys = string_to_keystrokes(path, "us")
             self.assertIsNone(self.det.detect(keys, "us", ["us", "il"]), f"False positive on US {path}")
+
+    def test_joint_multi_word_sequence_detection_and_safety(self) -> None:
+        """Joint Bayesian multi-word detection catches 2-word wrong-layout phrases where
+        neither word crosses single-word threshold alone (e.g. 'guss purr' -> 'עודד פורר',
+        'nh pv' -> 'מי פה', 'vo pv' -> 'הם פה', 'ha kv' -> 'יש לה'), while never false-triggering
+        on real English phrases ('ha ha', 'go go', 'cat purr', 'ac dc', 'pr ci')."""
+        for intended_he in ["עודד פורר", "מי פה", "הם פה", "יש לה", "עד כה", "אמא באה", "אדון שלם"]:
+            word_keys = [string_to_keystrokes(w, "il") for w in intended_he.split()]
+            dec = self.det.detect_sequence(word_keys, "us", ["us", "il"])
+            self.assertIsNotNone(dec, f"Expected sequence switch for {intended_he!r}")
+            self.assertEqual(dec.to_layout, "il")
+            self.assertEqual(dec.to_text, intended_he)
+
+        # Mid-word Path C also catches catastrophically improbable US prefixes whose full Hebrew word is attested
+        for us_typed, expected_he in [("tfkx", "אכלס"), ("euabhr", "קושניר"), ("khcrni", "ליברמן")]:
+            keys = string_to_keystrokes(us_typed, "us")
+            dec = self.det.detect_prefix(keys, "us", ["us", "il"])
+            self.assertIsNotNone(dec, f"Expected live mid-word switch for {us_typed!r} -> {expected_he!r}")
+            self.assertEqual(dec.to_layout, "il")
+            self.assertEqual(dec.to_text, expected_he)
+
+        # Safety: real English phrases & tech terms must NEVER trigger sequence or Path C switches
+        for safe_phrase in ["ha ha", "go go", "cat purr", "my purr", "drug guns", "ac dc", "tv hd", "pr ci"]:
+            word_keys = [string_to_keystrokes(w, "us") for w in safe_phrase.split()]
+            self.assertIsNone(
+                self.det.detect_sequence(word_keys, "us", ["us", "il"]),
+                f"False positive sequence switch on {safe_phrase!r}",
+            )
+        for safe_tech in ["nvtop", "gsettings", "xwayland", "journalctl"]:
+            keys = string_to_keystrokes(safe_tech, "us")
+            for k in range(3, len(keys) + 1):
+                self.assertIsNone(
+                    self.det.detect_prefix(keys[:k], "us", ["us", "il"]),
+                    f"False positive mid-word switch on {safe_tech!r} at {k}",
+                )
 
 
 if __name__ == "__main__":

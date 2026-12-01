@@ -29,6 +29,8 @@ from .keycodes import (
     KEY_APOSTROPHE,
     KEY_BACKSPACE,
     KEY_COMMA,
+    KEY_F,
+    KEY_L,
     KEY_LEFTCTRL,
     KEY_LEFTSHIFT,
     KEY_MINUS,
@@ -253,9 +255,9 @@ class AutoSwitchDaemon:
         if self.vkbd is None:
             return False
 
-        # Release any currently held rollover/Shift keys on uinput so none collide with Super
+        # Release any currently held rollover/modifier keys on uinput so none collide with Super
         released_held = self.vkbd.release_all_held() if hasattr(self.vkbd, "release_all_held") else []
-        held_shifts = [c for c in released_held if c in SHIFT_KEYS]
+        held_mods = [c for c in released_held if c in SHIFT_KEYS or c in NON_SHIFT_MODIFIERS]
 
         # Tiny settle so the app finishes committing the last character before Backspaces
         settle_s = max(0.0, min(self.config.pre_delete_settle_ms, 12.0) / 1000.0)
@@ -278,10 +280,10 @@ class AutoSwitchDaemon:
 
         self.vkbd.replay_keystrokes(keys)
 
-        # Restore Shift if it was held for the trigger (e.g. '!', '?', Shift+Enter), then emit trigger
-        for sc in held_shifts:
-            self.vkbd.press(sc)
-        if held_shifts:
+        # Restore Shift/Ctrl/Alt if held for the trigger (e.g. '!', '?', Shift/Alt/Ctrl+Enter)
+        for mc in held_mods:
+            self.vkbd.press(mc)
+        if held_mods:
             time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
         self.vkbd.press(trigger.code)
         return switched
@@ -296,15 +298,15 @@ class AutoSwitchDaemon:
         if self.vkbd is None:
             return False
         released_held = self.vkbd.release_all_held() if hasattr(self.vkbd, "release_all_held") else []
-        held_shifts = [c for c in released_held if c in SHIFT_KEYS]
+        held_mods = [c for c in released_held if c in SHIFT_KEYS or c in NON_SHIFT_MODIFIERS]
         settle_s = max(0.0, min(self.config.pre_delete_settle_ms, 10.0) / 1000.0)
         if settle_s > 0:
             time.sleep(settle_s)
         self.vkbd.send_backspaces(delete_count)
         self.vkbd.replay_keystrokes(new_keys)
-        for sc in held_shifts:
-            self.vkbd.press(sc)
-        if held_shifts:
+        for mc in held_mods:
+            self.vkbd.press(mc)
+        if held_mods:
             time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
         self.vkbd.press(trigger.code)
         return True
@@ -847,12 +849,53 @@ class AutoSwitchDaemon:
         decision = self.detector.detect(
             keys, current_layout, available, context_words=context_words
         )
+        # Joint multi-word sequence detection (SPRT): if the single current word didn't cross
+        # threshold on its own, check whether the last 2-3 uninterrupted Space-separated words
+        # jointly favor another layout (e.g. 'guss purr' -> 'עודד פורר', 'nh pv' -> 'מי פה').
+        seq_prefix_words: List[CompletedWord] = []
+        if decision is None and prior_chain:
+            eligible_rev: List[CompletedWord] = []
+            ref_seq_time = now
+            for prev_word in reversed(prior_chain):
+                if (
+                    prev_word.back_correctable
+                    and prev_word.layout == current_layout
+                    and prev_word.trigger is not None
+                    and prev_word.trigger.code == KEY_SPACE
+                    and (ref_seq_time - prev_word.timestamp) <= 6.0
+                ):
+                    eligible_rev.append(prev_word)
+                    ref_seq_time = prev_word.timestamp
+                    if len(eligible_rev) >= 2:
+                        break
+                else:
+                    break
+            for prefix_cnt in range(1, len(eligible_rev) + 1):
+                span_prefixes = list(reversed(eligible_rev[:prefix_cnt]))
+                span_ctx = self._count_context_words(
+                    prior_chain[: len(prior_chain) - prefix_cnt],
+                    current_layout,
+                    available,
+                    span_prefixes[0].timestamp,
+                )
+                seq_dec = self.detector.detect_sequence(
+                    [pw.keys for pw in span_prefixes] + [keys],
+                    current_layout,
+                    available,
+                    context_words=span_ctx,
+                )
+                if seq_dec is not None:
+                    decision = seq_dec
+                    seq_prefix_words = span_prefixes
+                    break
+
         # If a high-confidence current-layout swap/repeat typo (e.g. 'abck' -> 'back',
         # 'thsi' -> 'this', 'yuo' -> 'you') competes with a rare/obscure other-layout word
         # (e.g. 'שנבל', 'אידן'), prefer the in-layout typo fix over an accidental switch.
         preferred_typo = None
         if (
             decision is not None
+            and not seq_prefix_words
             and self.config.minor_typo_correction
             and decision.to_layout != current_layout
         ):
@@ -1012,9 +1055,15 @@ class AutoSwitchDaemon:
             return
 
         # Walk backward across up to 3 uninterrupted Space-separated prefix words
-        prefix_words: List[CompletedWord] = []
-        ref_time = now
-        for prev_word in reversed(prior_chain):
+        prefix_words: List[CompletedWord] = list(seq_prefix_words)
+        remaining_prior = (
+            prior_chain[: len(prior_chain) - len(seq_prefix_words)]
+            if seq_prefix_words
+            else prior_chain
+        )
+        extra_prefixes: List[CompletedWord] = []
+        ref_time = seq_prefix_words[0].timestamp if seq_prefix_words else now
+        for prev_word in reversed(remaining_prior):
             if (
                 prev_word.back_correctable
                 and prev_word.layout == decision.from_layout
@@ -1025,11 +1074,12 @@ class AutoSwitchDaemon:
                     prev_word.keys, decision.from_layout, decision.to_layout
                 )
             ):
-                prefix_words.append(prev_word)
+                extra_prefixes.append(prev_word)
                 ref_time = prev_word.timestamp
             else:
                 break
-        prefix_words.reverse()
+        extra_prefixes.reverse()
+        prefix_words = extra_prefixes + prefix_words
 
         replace_keys: List[KeyStroke] = []
         from_parts: List[str] = []
@@ -1041,8 +1091,12 @@ class AutoSwitchDaemon:
             from_parts.append(pw.text)
             to_parts.append(render_keystrokes(pw.keys, decision.to_layout))
         replace_keys.extend(keys)
-        from_parts.append(decision.from_text)
-        to_parts.append(decision.to_text)
+        if seq_prefix_words:
+            from_parts.append(rendered)
+            to_parts.append(render_keystrokes(keys, decision.to_layout))
+        else:
+            from_parts.append(decision.from_text)
+            to_parts.append(decision.to_text)
         from_text = " ".join(from_parts)
         to_text = " ".join(to_parts)
 
@@ -1273,9 +1327,23 @@ class AutoSwitchDaemon:
 
         # Shortcut (Ctrl/Alt/Super held): optionally switch to 'us' first (pass-through), then forward
         if self._held_mods:
+            # Alt+Enter (newline in TUI/chat) and Ctrl+Enter (submit in forms/chat) end the current word
+            if (
+                val == 1
+                and self._passthrough
+                and is_enter_key(code)
+                and self._word_buf
+                and not (self._held_mods & META_KEYS)
+            ):
+                self._on_word_boundary(
+                    KeyStroke(code, bool(self._held_shift)), pending_batch=pending_batch
+                )
+                return
+            # Ctrl/Cmd + A (select all), L (focus/select address bar), F (focus/select find box):
+            # a following Backspace deletes the selection and leaves an empty field (never poison).
             is_select_all = (
                 val == 1
-                and code == KEY_A
+                and code in (KEY_A, KEY_L, KEY_F)
                 and bool(self._held_mods & (CTRL_KEYS | META_KEYS))
                 and not (self._held_mods & ALT_KEYS)
             )

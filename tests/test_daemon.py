@@ -29,6 +29,7 @@ from autoswitch.keycodes import (
     KEY_ENTER,
     KEY_L,
     KEY_LEFT,
+    KEY_LEFTALT,
     KEY_LEFTCTRL,
     KEY_LEFTMETA,
     KEY_LEFTSHIFT,
@@ -1064,6 +1065,56 @@ class TestDaemonPassthrough(unittest.TestCase):
             daemon3.process_events(_tap_keystrokes(desktop3, string_to_keystrokes(w, "il"), trailing_space=True))
         self.assertEqual(desktop3.text, "אומר כמו ")
         self.assertEqual(desktop3.layout, "il")
+
+    def test_joint_sequence_switch_filename_2edit_contraction_and_alt_enter(self) -> None:
+        """End-to-end tests for:
+        1) Joint multi-word sequence switch ('guss purr ' -> 'עודד פורר ', 'nh pv ' -> 'מי פה ').
+        2) Ctrl+L + Backspace + live mid-word switch ('tfkx euabhr' -> 'אכלס קושניר').
+        3) Contraction fat-finger insertion, dotted filename typo, and 2-edit long-word typo.
+        4) Alt+Enter newline trigger fixing trailing word ('senstence:' -> 'sentence:')."""
+        # 1) Joint multi-word sequence switch
+        desktop, daemon = self._make_daemon("us")
+        for w in ["guss", "purr"]:
+            daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "עודד פורר ")
+        self.assertEqual(desktop.layout, "il")
+
+        # 2) Ctrl+L + Backspace + live 'tfkx euabhr' without trailing Space
+        desktop2, daemon2 = self._make_daemon("us")
+        evs2 = [
+            desktop2.physical_event(KEY_LEFTCTRL, 1),
+            desktop2.physical_event(KEY_L, 1),
+            desktop2.physical_event(KEY_L, 0),
+            desktop2.physical_event(KEY_LEFTCTRL, 0),
+            desktop2.physical_event(KEY_BACKSPACE, 1),
+            desktop2.physical_event(KEY_BACKSPACE, 0),
+        ]
+        evs2 += _tap_keystrokes(desktop2, string_to_keystrokes("tfkx", "us"), trailing_space=True)
+        evs2 += _tap_keystrokes(desktop2, string_to_keystrokes("euabhr", "us"), trailing_space=False)
+        daemon2.process_events(evs2)
+        self.assertEqual(desktop2.text, "אכלס קושניר")
+        self.assertEqual(desktop2.layout, "il")
+
+        # 3) Contraction fat-finger + dotted filename + 2-edit long word
+        desktop3, daemon3 = self._make_daemon("us")
+        for w in "autoswitch dfidn't fix agetns.md or cnetralie".split():
+            daemon3.process_events(_tap_keystrokes(desktop3, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(desktop3.text, "autoswitch didn't fix agents.md or centralize ")
+        self.assertEqual(desktop3.layout, "us")
+
+        # 4) Alt+Enter fixes 'senstence:' cleanly and preserves Alt+Enter shortcut with zero stuck keys
+        desktop4, daemon4 = self._make_daemon("us")
+        evs4 = _tap_keystrokes(desktop4, string_to_keystrokes("senstence:", "us"), trailing_space=False)
+        evs4 += [
+            desktop4.physical_event(KEY_LEFTALT, 1),
+            desktop4.physical_event(KEY_ENTER, 1),
+            desktop4.physical_event(KEY_ENTER, 0),
+            desktop4.physical_event(KEY_LEFTALT, 0),
+        ]
+        daemon4.process_events(evs4)
+        self.assertEqual(desktop4.text, "sentence:")
+        self.assertEqual(desktop4._uinput_held, set())
+        self.assertEqual(desktop4.shortcuts_seen, [(frozenset({KEY_LEFTALT}), False, str(KEY_ENTER), "us")])
 
 
 if __name__ == "__main__":
