@@ -25,6 +25,31 @@ LANG_ALPHABET: Dict[str, str] = {
     "he": "אבגדהוזחטיכךלמםנןסעפףצץקרשת",
 }
 
+# Physical staggered key coordinates per layout (used for adjacent-key fat-finger insertion fixes,
+# e.g. 'fierst' -> 'first' where 'e' is physically next to 'r').
+_KEY_POS: Dict[str, Dict[str, Tuple[int, float]]] = {
+    "us": {
+        ch: (r, c + r * 0.5)
+        for r, row in enumerate(("qwertyuiop", "asdfghjkl;", "zxcvbnm,./"))
+        for c, ch in enumerate(row)
+    },
+    "il": {
+        ch: (r, c + r * 0.5)
+        for r, row in enumerate(("/'קראטוןםפ", "שדגכעיחלךף", "זסבהנמצתץ."))
+        for c, ch in enumerate(row)
+    },
+}
+
+
+def _keys_adjacent(a: str, b: str, pos: Dict[str, Tuple[int, float]]) -> bool:
+    pa = pos.get(a)
+    pb = pos.get(b)
+    if pa is None or pb is None:
+        return False
+    dr = pa[0] - pb[0]
+    dc = pa[1] - pb[1]
+    return (dr * dr + dc * dc) <= 1.25 * 1.25
+
 # Characters that unequivocally mark code, numbers, URLs, emails, or shell syntax
 NON_PROSE_CHARS = set("0123456789_@=+*&|$#%^~\\<>")
 
@@ -714,6 +739,23 @@ class LanguageDetector:
                     cands_omit.add(pre + ch + suf)
             cands_omit.discard(low)
 
+        # Candidate set 3: single-char adjacent-key fat-finger insertion (e.g. 'fierst' -> 'first',
+        # 'switcgh' -> 'switch', 'keyboadrd' -> 'keyboard'). Restricted to OOV len>=5 words, skipping
+        # index 0 (protects tech prefixes like 'uinput'/'fstring' & Hebrew proclitics) and trailing 's'.
+        cands_ins: Set[str] = set()
+        key_pos = _KEY_POS.get(layout)
+        if not has_apos and len(low) >= 5 and cur_z == 0.0 and key_pos:
+            for i in range(1, len(low)):
+                if layout == "us" and i == len(low) - 1 and low[i] == "s":
+                    continue
+                adj_left = _keys_adjacent(low[i], low[i - 1], key_pos)
+                adj_right = (i + 1 < len(low)) and _keys_adjacent(low[i], low[i + 1], key_pos)
+                if adj_left or adj_right:
+                    c = low[:i] + low[i + 1 :]
+                    if c != low:
+                        cands_ins.add(c)
+            cands_ins -= (cands_rep | cands_swap)
+
         lm = self._lms[layout]
         cur_lm: Optional[float] = None
 
@@ -814,6 +856,20 @@ class LanguageDetector:
             )
             if picked is not None:
                 kind = "omit"
+
+        if picked is None and cands_ins:
+            min_z_ins = 4.6 if len(low) == 5 else 3.8
+            min_dlm_ins = max(0.15, 0.90 / len(low))
+            picked = _pick(
+                cands_ins,
+                min_z=min_z_ins,
+                min_gap=1.3,
+                min_z_over_cur=3.0,
+                min_dlm=min_dlm_ins,
+                allow_compound=True,
+            )
+            if picked is not None:
+                kind = "insert"
 
         if picked is None:
             return None

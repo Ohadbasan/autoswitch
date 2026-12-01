@@ -337,6 +337,10 @@ class TestDetector(unittest.TestCase):
             ("uninstal", "us", "uninstall"),
             ("diferent", "us", "different"),
             ("desribe", "us", "describe"),
+            ("fierst", "us", "first"),
+            ("switcgh", "us", "switch"),
+            ("keyboadrd", "us", "keyboard"),
+            ("becausde", "us", "because"),
             ("Teh", "us", "The"),
             ("Swtich,", "us", "Switch,"),
             ("שלוום", "il", "שלום"),
@@ -344,6 +348,8 @@ class TestDetector(unittest.TestCase):
             ("תדוה", "il", "תודה"),
             ("שלםו", "il", "שלום"),
             ("לגמי", "il", "לגמרי"),
+            ("בסדגר", "il", "בסדר"),
+            ("יכויל", "il", "יכול"),
         ]
         for typo, lay, expected in should_fix:
             keys = string_to_keystrokes(typo, lay)
@@ -355,6 +361,7 @@ class TestDetector(unittest.TestCase):
         must_keep = [
             ("nooo", "us"), ("sooo", "us"), ("oof", "us"), ("form", "us"), ("thee", "us"),
             ("autoswitch", "us"), ("opencode", "us"), ("tailscale", "us"), ("alacritty", "us"), ("kubectl", "us"), ("uriva", "us"),
+            ("uinput", "us"), ("fstring", "us"), ("vtable", "us"), ("devs", "us"), ("bobs", "us"),
             ("grok", "us"), ("plz", "us"), ("tbh", "us"), ("ctrl", "us"), ("HTTP", "us"),
             ("myVar", "us"), ("foo", "us"), ("שלוםםם", "il"), ("חחחח", "il"), ("סבבה", "il"),
             ("shouldn't", "us"), ("don't", "us"), ("uri's", "us"), ("hat's", "us"), ("her's", "us"),
