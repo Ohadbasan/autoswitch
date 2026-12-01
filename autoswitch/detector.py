@@ -61,6 +61,10 @@ LEADING_SIGILS = frozenset({"@", "#"})
 # Hebrew final-form letters (sofit) that never appear non-finally in real Hebrew words.
 # English 'o'/'i'/'l' map to 'ם'/'ן'/'ך', making 3-char prefixes like 'נםנ' ('bob') impossible in Hebrew.
 _HEBREW_SOFIT = frozenset("ךםןףץ")
+# Medial/initial forms of letters that take a sofit form at word end (e.g. 'כהמ' -> 'כמה', 'נחדמ' -> 'נחמד').
+_HEBREW_NON_SOFIT_TAIL = frozenset("כמנפצ")
+# Single-letter Hebrew proclitics that legitimately double a word's initial letter (e.g. 'ממחשב', 'ששלחתי', 'בבית').
+_HEBREW_PROCLITIC_DOUBLES = frozenset("בהלמוש")
 
 # Natural outer punctuation per layout (used only to extract clean token for wordfreq lookup;
 # the neural CharGRU always scores the full raw string including all punctuation & casing)
@@ -934,9 +938,15 @@ class LanguageDetector:
             low = core
 
         cur_z = _single_token_zipf(low, lang)
+        he_internal_sofit = layout == "il" and any(c in _HEBREW_SOFIT for c in low[:-1])
+        he_sofit_err = he_internal_sofit or (
+            layout == "il" and cur_z <= 1.7 and low[-1] in _HEBREW_NON_SOFIT_TAIL
+        )
         # Never touch real words (even informal slang like 'oof'=3.15, 'thee'=4.3, 'form'=5.4)
-        # or valid two-word compounds like 'tailscale', 'autoswitch', 'wireguard', 'opencode'
-        if cur_z >= 3.05:
+        # or valid two-word compounds like 'tailscale', 'autoswitch', 'wireguard', 'opencode'.
+        # In Hebrew, rich inflectional morphology puts many real words around Zipf 2.0-3.0
+        # (e.g. 'ממשתמשים', 'התשקורת', 'חורז', 'סיבב', 'אישש'), so cap non-sofit Hebrew at < 2.0.
+        if cur_z >= 3.05 or (layout == "il" and not he_internal_sofit and cur_z >= 2.0):
             return None
         if not has_apos and cur_z == 0.0 and _compound_zipf(low, lang) >= 3.5:
             return None
@@ -946,6 +956,15 @@ class LanguageDetector:
         cands_swap: Set[str] = set()
         for i in range(len(low) - 1):
             if low[i] == low[i + 1]:
+                # Protect 2-char Hebrew proclitic doubling at word start (e.g. 'ממחשב', 'ששלחתי',
+                # 'בבלוג') while still allowing triple-letter typos ('בבבקשה' -> 'בבקשה').
+                if (
+                    layout == "il"
+                    and i == 0
+                    and low[0] in _HEBREW_PROCLITIC_DOUBLES
+                    and (len(low) < 3 or low[2] != low[0])
+                ):
+                    continue
                 cands_rep.add(low[:i] + low[i + 1 :])
             else:
                 cands_swap.add(low[:i] + low[i + 1] + low[i] + low[i + 2 :])
@@ -1007,7 +1026,12 @@ class LanguageDetector:
                     continue
                 if adj_left or adj_right:
                     cands_ins.add(c)
-                elif not has_apos and len(low) >= 8 and 1 <= i < len(low) - 1:
+                elif (
+                    (layout == "us" or he_internal_sofit)
+                    and not has_apos
+                    and len(low) >= 8
+                    and 1 <= i < len(low) - 1
+                ):
                     cands_ins_long.add(c)
             cands_ins -= (cands_rep | cands_swap)
             cands_ins_long -= (cands_rep | cands_swap | cands_ins)
@@ -1022,6 +1046,7 @@ class LanguageDetector:
             min_z_over_cur: float,
             min_dlm: float,
             allow_compound: bool = False,
+            min_best_lm: Optional[float] = None,
         ) -> Optional[Tuple[str, float, float]]:
             nonlocal cur_lm
             if not cands:
@@ -1052,6 +1077,8 @@ class LanguageDetector:
             if cur_lm is None:
                 cur_lm = lm.mean_log_prob(low)
             best_lm = lm.mean_log_prob(best)
+            if min_best_lm is not None and best_lm < min_best_lm:
+                return None
             dlm = best_lm - cur_lm
             if dlm < min_dlm:
                 return None
@@ -1071,6 +1098,9 @@ class LanguageDetector:
             min_dlm_rs = max(0.08, 0.70 / len(low))
         else:
             min_dlm_rs = 0.45
+        if layout == "il" and not he_sofit_err:
+            min_z_rs = max(min_z_rs, 3.7)
+            min_dlm_rs = max(min_dlm_rs, 0.38 if cur_z == 0.0 else 0.50)
 
         # Prefer repetition/swap first (highest precision), then apostrophe rollover, then omission
         kind = ""
@@ -1108,6 +1138,9 @@ class LanguageDetector:
                 min_dlm_omit = 0.30
             else:
                 min_dlm_omit = 0.45 if cur_z > 0.0 else 0.18
+            if layout == "il" and not he_sofit_err:
+                min_z_omit = max(min_z_omit, 4.6)
+                min_dlm_omit = max(min_dlm_omit, 0.45)
             picked = _pick(
                 cands_omit,
                 min_z=min_z_omit,
@@ -1119,26 +1152,62 @@ class LanguageDetector:
                 kind = "omit"
 
         if picked is None and cands_ins:
-            if len(low) >= 8:
-                min_z_ins = 2.9
-            elif len(low) == 7:
-                min_z_ins = 2.95
-            elif len(low) == 5:
-                min_z_ins = 4.6
+            if layout == "il" and not he_sofit_err:
+                # Hebrew's rich binyan/proclitic morphology causes many valid 5-8 char OOV words
+                # (e.g. 'הוטרגת', 'הוטרדת', 'הוחלפת', 'הוטבעת') to sit 1 adjacent key from a
+                # medium-frequency word ('הורגת', 'הורדת', 'החלפת', 'הטבעת'). Require high Zipf
+                # for short/medium Hebrew words, while allowing strong-LM adjacent-key fixes on
+                # long 9+ char Hebrew words (e.g. 'איחנטרקציה' -> 'אינטרקציה', 'אפליחקציה' -> 'אפליקציה').
+                if len(low) >= 9:
+                    picked = _pick(
+                        cands_ins,
+                        min_z=2.7,
+                        min_gap=1.3,
+                        min_z_over_cur=3.0,
+                        min_dlm=0.55,
+                        allow_compound=False,
+                        min_best_lm=-2.35,
+                    )
+                    if picked is None:
+                        picked = _pick(
+                            cands_ins,
+                            min_z=1.5,
+                            min_gap=1.3,
+                            min_z_over_cur=3.0,
+                            min_dlm=0.80,
+                            allow_compound=False,
+                            min_best_lm=-2.10,
+                        )
+                else:
+                    picked = _pick(
+                        cands_ins,
+                        min_z=5.0,
+                        min_gap=1.3,
+                        min_z_over_cur=3.0,
+                        min_dlm=0.40,
+                        allow_compound=False,
+                    )
             else:
-                min_z_ins = 3.8
-            min_dlm_ins = 0.28 if len(low) == 7 else max(0.10, 0.90 / len(low))
-            if has_apos:
-                min_z_ins = max(min_z_ins, 4.4)
-                min_dlm_ins = max(min_dlm_ins, 0.30)
-            picked = _pick(
-                cands_ins,
-                min_z=min_z_ins,
-                min_gap=1.3,
-                min_z_over_cur=3.0,
-                min_dlm=min_dlm_ins,
-                allow_compound=not has_apos,
-            )
+                if len(low) >= 8:
+                    min_z_ins = 2.9
+                elif len(low) == 7:
+                    min_z_ins = 2.95
+                elif len(low) == 5:
+                    min_z_ins = 4.6
+                else:
+                    min_z_ins = 3.8
+                min_dlm_ins = 0.28 if len(low) == 7 else max(0.10, 0.90 / len(low))
+                if has_apos:
+                    min_z_ins = max(min_z_ins, 4.4)
+                    min_dlm_ins = max(min_dlm_ins, 0.30)
+                picked = _pick(
+                    cands_ins,
+                    min_z=min_z_ins,
+                    min_gap=1.3,
+                    min_z_over_cur=3.0,
+                    min_dlm=min_dlm_ins,
+                    allow_compound=not has_apos,
+                )
             if picked is not None:
                 kind = "insert"
         if picked is None and cands_ins_long:

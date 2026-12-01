@@ -371,6 +371,19 @@ class TestDetector(unittest.TestCase):
             ("לגמי", "il", "לגמרי"),
             ("בסדגר", "il", "בסדר"),
             ("יכויל", "il", "יכול"),
+            ("אנמשים", "il", "אנשים"),
+            ("ביכף", "il", "בכיף"),
+            ("ראשוינת", "il", "ראשונית"),
+            ("בתאילדנ", "il", "בתאילנד"),
+            ("מתעינין", "il", "מתעניין"),
+            ("מולשם,", "il", "מושלם,"),
+            ("הורגץת", "il", "הורגת"),
+            ("שלוןם", "il", "שלום"),
+            ("בבבקשה", "il", "בבקשה"),
+            ("איחנטרקציה", "il", "אינטרקציה"),
+            ("אפליחקציה", "il", "אפליקציה"),
+            ("אינפוחרמציה", "il", "אינפורמציה"),
+            ("טכנולוחגיה", "il", "טכנולוגיה"),
         ]
         for typo, lay, expected in should_fix:
             keys = string_to_keystrokes(typo, lay)
@@ -390,6 +403,12 @@ class TestDetector(unittest.TestCase):
             ("gsettings", "us"), ("daemon.py", "us"), ("pyproject.toml", "us"), ("README.md", "us"),
             ("evdev.py", "us"), ("self.py", "us"), ("os.path", "us"),
             ("וואלה", "il"), ("אורי", "il"), ("לשום", "il"),
+            # Real Hebrew inflections / slang / proclitics must NEVER be overcorrected
+            ("הוטרגת", "il"), ("הוטרדת", "il"), ("הוחלפת", "il"), ("הוטבעת", "il"),
+            ("הוסרת", "il"), ("הוחזרת", "il"), ("בהתקשורת", "il"), ("בשעבר", "il"),
+            ("ממשתמשים", "il"), ("התשקורת", "il"), ("חורז", "il"), ("סיבב", "il"),
+            ("אישש", "il"), ("ממחשב", "il"), ("ששלחתי", "il"), ("בבלוג", "il"),
+            ("ללקוחה", "il"),
         ]
         for word, lay in must_keep:
             keys = string_to_keystrokes(word, lay)

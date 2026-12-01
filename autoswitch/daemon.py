@@ -12,7 +12,7 @@ import subprocess
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, List, Optional, Set, Tuple
+from typing import Deque, Dict, List, Optional, Set, Tuple
 
 from .config import (
     VALID_TOGGLE_HOTKEYS,
@@ -40,6 +40,7 @@ from .keycodes import (
     KEY_RIGHTSHIFT,
     KEY_SCROLLLOCK,
     KEY_SPACE,
+    KEY_Z,
     META_KEYS,
     MOUSE_BUTTONS,
     NON_SHIFT_MODIFIERS,
@@ -62,6 +63,13 @@ log = logging.getLogger("autoswitch")
 # Closed grammatical class of Hebrew proclitic prefixes ('משה וכלב') that attach via '-'
 # to foreign/English words (e.g. 'ש-worker', 'ב-github', 'ה-backend', 'שה-server').
 _HEBREW_PROCLITIC_CHARS = frozenset("משהוכלב")
+_TYPO_UNDO_WINDOW_S = 15.0
+_MAX_SUPPRESSED_TYPOS = 500
+
+
+def _typo_suppression_key(layout: str, text: str) -> Tuple[str, str]:
+    core = text.strip(".,!?;:()[]{}\"'`~")
+    return (layout, (core or text).lower())
 # Hebrew final-form letters (sofit) that never start a Hebrew word
 _HEBREW_SOFIT = frozenset("ךםןףץ")
 
@@ -158,6 +166,11 @@ class AutoSwitchDaemon:
         self._single_space_at: float = 0.0
         self._post_punct_at: float = 0.0
         self._extra_space_at: float = 0.0
+        # Session-level undo suppression: if the user undoes/edits a minor typo fix
+        # (Backspace >= 2 into the fixed word, Ctrl+Backspace, Ctrl+Z, or immediately re-typing
+        # the exact original word), never fight the user by re-correcting that word again.
+        self._suppressed_typos: Dict[Tuple[str, str], float] = {}
+        self._pending_typo_undo: Optional[Tuple[str, str, float, int, bool]] = None
         self._recent_switches: Deque[dict] = deque(maxlen=15)
         self._switch_count = 0
         self._started_at = time.time()
@@ -232,6 +245,27 @@ class AutoSwitchDaemon:
             self._single_space_at = 0.0
             self._post_punct_at = 0.0
             self._extra_space_at = 0.0
+
+    def _suppress_typo(self, layout: str, norm_from: str, reason: str) -> None:
+        key = (layout, norm_from)
+        if key not in self._suppressed_typos:
+            if len(self._suppressed_typos) >= _MAX_SUPPRESSED_TYPOS:
+                oldest = next(iter(self._suppressed_typos))
+                self._suppressed_typos.pop(oldest, None)
+            self._suppressed_typos[key] = time.monotonic()
+            log.info("Suppressing minor typo fix [%s] for %r (%s)", layout, norm_from, reason)
+        self._pending_typo_undo = None
+
+    def _is_typo_blocked_by_user(self, layout: str, from_text: str, now: float) -> bool:
+        key = _typo_suppression_key(layout, from_text)
+        if key in self._suppressed_typos:
+            return True
+        if self._pending_typo_undo is not None:
+            t_lay, t_norm, t_ts, _, _ = self._pending_typo_undo
+            if (now - t_ts) <= _TYPO_UNDO_WINDOW_S and key == (t_lay, t_norm):
+                self._suppress_typo(t_lay, t_norm, "retyped")
+                return True
+        return False
 
     def _update_key_state(self, ev: RawKeyEvent) -> None:
         code, val = ev.code, ev.value
@@ -1040,7 +1074,11 @@ class AutoSwitchDaemon:
             and decision.to_layout != current_layout
         ):
             cand_typo = self.detector.suggest_minor_typo(keys, current_layout)
-            if cand_typo is not None and cand_typo.kind in ("swap", "repeat"):
+            if (
+                cand_typo is not None
+                and cand_typo.kind in ("swap", "repeat")
+                and not self._is_typo_blocked_by_user(current_layout, cand_typo.from_text, now)
+            ):
                 sw_z = decision.to_zipf
                 tp_z = cand_typo.to_zipf
                 if (sw_z < 4.0 and (tp_z - sw_z) >= 1.8) or (
@@ -1139,6 +1177,11 @@ class AutoSwitchDaemon:
                         delete_typo_count = len(prev_w.keys) + 1 + len(keys)
                         replaced_prev_word = True
 
+                if typo is not None and self._is_typo_blocked_by_user(
+                    current_layout, typo.from_text, now
+                ):
+                    typo = None
+
                 if typo is not None:
                     log.info(
                         "Minor typo fix [%s] (%s): %r -> %r",
@@ -1189,11 +1232,15 @@ class AutoSwitchDaemon:
                                 "reason": typo.reason,
                             }
                         )
+                        t_lay, t_norm = _typo_suppression_key(current_layout, typo.from_text)
+                        self._pending_typo_undo = (t_lay, t_norm, now, 0, not bool(trailing_t))
                         self._record_post_word_trigger(trigger, now, typo.to_text, trailing=trailing_t)
                     else:
+                        self._pending_typo_undo = None
                         self._reset_space_tracking()
                     return
 
+            self._pending_typo_undo = None
             log.debug("Keep [%s]: %r", current_layout, rendered)
             self._forward(trigger.code, 1)
             if completed.back_correctable:
@@ -1202,6 +1249,8 @@ class AutoSwitchDaemon:
                 self._word_chain.clear()
             self._record_post_word_trigger(trigger, now, rendered)
             return
+
+        self._pending_typo_undo = None
 
         # Walk backward across up to 3 uninterrupted Space-separated prefix words
         prefix_words: List[CompletedWord] = list(seq_prefix_words)
@@ -1491,6 +1540,20 @@ class AutoSwitchDaemon:
                     KeyStroke(code, bool(self._held_shift)), pending_batch=pending_batch
                 )
                 return
+            # Detect undo / word-delete immediately after a minor typo fix (Ctrl/Cmd/Alt+Backspace or Ctrl/Cmd+Z)
+            if val == 1 and self._pending_typo_undo is not None:
+                t_lay, t_norm, t_ts, _, t_bs_active = self._pending_typo_undo
+                if (time.monotonic() - t_ts) <= _TYPO_UNDO_WINDOW_S and t_bs_active:
+                    if code == KEY_BACKSPACE and (self._held_mods & (CTRL_KEYS | META_KEYS | ALT_KEYS)):
+                        self._suppress_typo(t_lay, t_norm, "word-delete")
+                    elif (
+                        code == KEY_Z
+                        and (self._held_mods & (CTRL_KEYS | META_KEYS))
+                        and not (self._held_mods & ALT_KEYS)
+                    ):
+                        self._suppress_typo(t_lay, t_norm, "undo")
+                elif (time.monotonic() - t_ts) > _TYPO_UNDO_WINDOW_S:
+                    self._pending_typo_undo = None
             # Ctrl/Cmd + A (select all), L (focus/select address bar), F (focus/select find box):
             # a following Backspace deletes the selection and leaves an empty field (never poison).
             is_select_all = (
@@ -1534,6 +1597,17 @@ class AutoSwitchDaemon:
         if code == KEY_BACKSPACE:
             self._forward(code, val)
             self._last_auto = None
+            if self._pending_typo_undo is not None:
+                t_lay, t_norm, t_ts, t_bs, t_bs_active = self._pending_typo_undo
+                now_bs = time.monotonic()
+                if (now_bs - t_ts) > _TYPO_UNDO_WINDOW_S:
+                    self._pending_typo_undo = None
+                elif t_bs_active:
+                    t_bs += 2 if val == 2 else 1
+                    if t_bs >= 2:
+                        self._suppress_typo(t_lay, t_norm, "backspace")
+                    else:
+                        self._pending_typo_undo = (t_lay, t_norm, t_ts, t_bs, True)
             if val == 1 and self._extra_space_at > 0.0:
                 # User manually deleted the accidental 2nd space; keep prior word chain intact.
                 self._reset_space_tracking()
@@ -1569,6 +1643,12 @@ class AutoSwitchDaemon:
         if code in PRINTABLE_KEYS:
             self._just_selected_all = False
             self._last_auto = None
+            if self._pending_typo_undo is not None and self._pending_typo_undo[4]:
+                t_lay, t_norm, t_ts, t_bs, _ = self._pending_typo_undo
+                if (time.monotonic() - t_ts) <= _TYPO_UNDO_WINDOW_S:
+                    self._pending_typo_undo = (t_lay, t_norm, t_ts, t_bs, False)
+                else:
+                    self._pending_typo_undo = None
             if self._buf_poisoned and not self._word_buf:
                 if (
                     self._poison_bs_count >= 4

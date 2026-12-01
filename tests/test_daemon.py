@@ -41,6 +41,7 @@ from autoswitch.keycodes import (
     KEY_SLASH,
     KEY_SPACE,
     KEY_X,
+    KEY_Z,
     LAYOUTS,
     NON_SHIFT_MODIFIERS,
     KeyStroke,
@@ -1161,6 +1162,16 @@ class TestDaemonPassthrough(unittest.TestCase):
         )
         self.assertEqual(desktop3b.layout, "us")
 
+        # 3c) Hebrew long insertion fix ('איחנטרקציה' -> 'אינטרקציה') and zero overcorrection on 'הוטרגת'
+        desktop3c, daemon3c = self._make_daemon("il")
+        for w in "אני אגיד עוד משהו שכל איחנטרקציה היום הוטרגת".split():
+            daemon3c.process_events(_tap_keystrokes(desktop3c, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(
+            desktop3c.text,
+            "אני אגיד עוד משהו שכל אינטרקציה היום הוטרגת ",
+        )
+        self.assertEqual(desktop3c.layout, "il")
+
         # 4) Alt+Enter fixes 'senstence:' cleanly and preserves Alt+Enter shortcut with zero stuck keys
         desktop4, daemon4 = self._make_daemon("us")
         evs4 = _tap_keystrokes(desktop4, string_to_keystrokes("senstence:", "us"), trailing_space=False)
@@ -1353,6 +1364,79 @@ class TestDaemonPassthrough(unittest.TestCase):
             _tap_keystrokes(desktop4, string_to_keystrokes("world", "us"), trailing_space=True)
         )
         self.assertEqual(desktop4.text, "hello  world ")
+
+    def test_typo_undo_suppresses_recorrection_in_session(self) -> None:
+        """If the user undoes a minor typo fix (Backspace >= 2 into the word, Ctrl+Backspace,
+        Ctrl+Z, or immediately re-typing the original word), never fight them by re-correcting it.
+        Backspacing 1 space for punctuation or backspacing inside the NEXT word must NOT suppress."""
+        # 1) Backspace into corrected word ('stuf ' -> 'stuff ' -> Backspace x6 -> 'stuf ') suppresses it
+        desktop, daemon = self._make_daemon("us")
+        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("stuf", "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "stuff ")
+        bs_evs = []
+        for _ in range(6):
+            bs_evs.append(desktop.physical_event(KEY_BACKSPACE, 1))
+            bs_evs.append(desktop.physical_event(KEY_BACKSPACE, 0))
+        daemon.process_events(bs_evs)
+        self.assertEqual(desktop.text, "")
+        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("stuf", "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "stuf ")
+        # Later in the session (after other words), 'stuf' remains suppressed
+        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("and", "us"), trailing_space=True))
+        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("stuf", "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "stuf and stuf ")
+
+        # 2) Ctrl+Z immediately after typo fix suppresses it
+        desktop2, daemon2 = self._make_daemon("us")
+        daemon2.process_events(_tap_keystrokes(desktop2, string_to_keystrokes("mayb", "us"), trailing_space=True))
+        self.assertEqual(desktop2.text, "maybe ")
+        daemon2.process_events([
+            desktop2.physical_event(KEY_LEFTCTRL, 1),
+            desktop2.physical_event(KEY_Z, 1),
+            desktop2.physical_event(KEY_Z, 0),
+            desktop2.physical_event(KEY_LEFTCTRL, 0),
+        ])
+        desktop2.text = ""
+        daemon2.process_events(_tap_keystrokes(desktop2, string_to_keystrokes("mayb", "us"), trailing_space=True))
+        self.assertEqual(desktop2.text, "mayb ")
+
+        # 3) Immediate re-type without Backspace (e.g., mouse-selected & overwritten) suppresses it
+        desktop3, daemon3 = self._make_daemon("us")
+        daemon3.process_events(_tap_keystrokes(desktop3, string_to_keystrokes("stuf", "us"), trailing_space=True))
+        self.assertEqual(desktop3.text, "stuff ")
+        daemon3.process_events([
+            desktop3.physical_event(BTN_LEFT, 1),
+            desktop3.physical_event(BTN_LEFT, 0),
+        ])
+        desktop3.text = ""
+        daemon3.process_events(_tap_keystrokes(desktop3, string_to_keystrokes("stuf", "us"), trailing_space=True))
+        self.assertEqual(desktop3.text, "stuf ")
+
+        # 4) Backspacing inside the NEXT word must NOT suppress the previous fixed word
+        desktop4, daemon4 = self._make_daemon("us")
+        daemon4.process_events(_tap_keystrokes(desktop4, string_to_keystrokes("teh", "us"), trailing_space=True))
+        self.assertEqual(desktop4.text, "the ")
+        evs4 = _tap_keystrokes(desktop4, string_to_keystrokes("caz", "us"), trailing_space=False)
+        for _ in range(2):
+            evs4.append(desktop4.physical_event(KEY_BACKSPACE, 1))
+            evs4.append(desktop4.physical_event(KEY_BACKSPACE, 0))
+        evs4 += _tap_keystrokes(desktop4, string_to_keystrokes("at", "us"), trailing_space=True)
+        evs4 += _tap_keystrokes(desktop4, string_to_keystrokes("teh", "us"), trailing_space=True)
+        daemon4.process_events(evs4)
+        self.assertEqual(desktop4.text, "the cat the ")
+
+        # 5) Single Backspace to attach punctuation (', ') must NOT suppress 'teh'
+        desktop5, daemon5 = self._make_daemon("us")
+        daemon5.process_events(_tap_keystrokes(desktop5, string_to_keystrokes("teh", "us"), trailing_space=True))
+        self.assertEqual(desktop5.text, "the ")
+        evs5 = [
+            desktop5.physical_event(KEY_BACKSPACE, 1),
+            desktop5.physical_event(KEY_BACKSPACE, 0),
+        ]
+        evs5 += _tap_keystrokes(desktop5, string_to_keystrokes(",", "us"), trailing_space=True)
+        evs5 += _tap_keystrokes(desktop5, string_to_keystrokes("teh", "us"), trailing_space=True)
+        daemon5.process_events(evs5)
+        self.assertEqual(desktop5.text, "the, the ")
 
 
 if __name__ == "__main__":
