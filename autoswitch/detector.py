@@ -1480,6 +1480,8 @@ class LanguageDetector:
             min_z_rs = 4.6
         elif len(low) >= 8 and cur_z == 0.0 and not has_apos:
             min_z_rs = 2.4
+        elif len(low) == 7 and cur_z == 0.0 and not has_apos:
+            min_z_rs = 2.95
         else:
             min_z_rs = 3.5
         min_z_over_rs = 3.2 if len(low) == 3 else 2.6
