@@ -1138,6 +1138,7 @@ class AutoSwitchDaemon:
                 return
 
             # Track unmatched opening single-quote in English so `'hello world'` is never altered
+            was_open_single_quote = self._open_single_quote
             if current_layout == "us" and "'" in rendered:
                 if rendered.startswith("'") and not rendered.endswith("'"):
                     self._open_single_quote = True
@@ -1155,7 +1156,10 @@ class AutoSwitchDaemon:
                     preferred_typo
                     if preferred_typo is not None
                     else self.detector.suggest_minor_typo(
-                        keys, current_layout, trigger_shift=trigger.shift
+                        keys,
+                        current_layout,
+                        trigger_shift=trigger.shift,
+                        open_single_quote=was_open_single_quote,
                     )
                 )
                 if typo is None:

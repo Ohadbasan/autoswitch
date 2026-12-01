@@ -1196,6 +1196,17 @@ class TestDaemonPassthrough(unittest.TestCase):
         )
         self.assertEqual(desktop3e.layout, "us")
 
+        # 3f) Trailing-apostrophe contraction typo ("tis'" -> "it's") works in prose,
+        #     while closing a single-quoted span ("'hello dont'") stays untouched
+        desktop3f, daemon3f = self._make_daemon("us")
+        for w in "let's see how well tis' doing 'say dont'".split():
+            daemon3f.process_events(_tap_keystrokes(desktop3f, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(
+            desktop3f.text,
+            "let's see how well it's doing 'say dont' ",
+        )
+        self.assertEqual(desktop3f.layout, "us")
+
         # 4) Alt+Enter fixes 'senstence:' cleanly and preserves Alt+Enter shortcut with zero stuck keys
         desktop4, daemon4 = self._make_daemon("us")
         evs4 = _tap_keystrokes(desktop4, string_to_keystrokes("senstence:", "us"), trailing_space=False)

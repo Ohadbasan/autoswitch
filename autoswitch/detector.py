@@ -217,6 +217,49 @@ _EN_COMMON_MISSPELLINGS: Dict[str, str] = {
     "wierd": "weird",
     "writting": "writing",
 }
+# Trailing-apostrophe English contraction typos (e.g. 'tis'' -> 'it's', 'dont'' -> 'don't',
+# 'thats'' -> 'that's'), applied ONLY when not closing an open single-quoted string.
+_EN_TRAILING_APOS_CONTRACTIONS: Dict[str, str] = {
+    "tis'": "it's",
+    "its'": "it's",
+    "dont'": "don't",
+    "cant'": "can't",
+    "wont'": "won't",
+    "didnt'": "didn't",
+    "doesnt'": "doesn't",
+    "isnt'": "isn't",
+    "arent'": "aren't",
+    "wasnt'": "wasn't",
+    "werent'": "weren't",
+    "shouldnt'": "shouldn't",
+    "couldnt'": "couldn't",
+    "wouldnt'": "wouldn't",
+    "havent'": "haven't",
+    "hasnt'": "hasn't",
+    "hadnt'": "hadn't",
+    "thats'": "that's",
+    "whats'": "what's",
+    "heres'": "here's",
+    "theres'": "there's",
+    "wheres'": "where's",
+    "whos'": "who's",
+    "hows'": "how's",
+    "whens'": "when's",
+    "youre'": "you're",
+    "theyre'": "they're",
+    "youve'": "you've",
+    "theyve'": "they've",
+    "youll'": "you'll",
+    "theyll'": "they'll",
+    "youd'": "you'd",
+    "theyd'": "they'd",
+    "weve'": "we've",
+    "im'": "i'm",
+    "ive'": "i've",
+    "lets'": "let's",
+    "shes'": "she's",
+    "hes'": "he's",
+}
 
 
 def _dedup_skeleton(word: str) -> str:
@@ -1043,6 +1086,7 @@ class LanguageDetector:
         keys: List[KeyStroke],
         layout: str,
         trigger_shift: bool = False,
+        open_single_quote: bool = False,
     ) -> Optional[TypoDecision]:
         """Minimal, high-precision single-char typo correction within the current layout:
         1) single-char repetition (e.g. 'thhe' -> 'the', 'helllo' -> 'hello', 'שלוום' -> 'שלום')
@@ -1063,6 +1107,45 @@ class LanguageDetector:
 
         lang = LAYOUT_TO_LANG[layout]
         core = _strip_outer_punct(word, layout)
+
+        # Trailing-apostrophe English contraction typos (e.g. "tis'" -> "it's", "dont'" -> "don't",
+        # "thats'" -> "that's", "im'" -> "i'm"), skipped whenever inside a single-quoted span.
+        if (
+            layout == "us"
+            and not open_single_quote
+            and len(core) >= 2
+            and "'" in word
+            and not _is_camel_case(word)
+            and not word.isupper()
+            and word.lower() not in self.ignore_words
+            and core.lower() not in self.ignore_words
+        ):
+            idx_c = word.find(core)
+            lead_c = word[:idx_c]
+            trail_c = word[idx_c + len(core) :]
+            if (
+                "'" not in lead_c
+                and trail_c.startswith("'")
+                and (core.islower() or (core[0].isupper() and core[1:].islower()))
+            ):
+                fixed_contr = _EN_TRAILING_APOS_CONTRACTIONS.get(core.lower() + "'")
+                if fixed_contr is not None:
+                    is_t = core[0].isupper() and core[1:].islower()
+                    fixed_core = (fixed_contr[0].upper() + fixed_contr[1:]) if is_t else fixed_contr
+                    fixed_word = lead_c + fixed_core + trail_c[1:]
+                    fixed_keys = string_to_keystrokes(fixed_word, layout)
+                    if fixed_keys and fixed_word != word:
+                        tz = _single_token_zipf(fixed_contr, "en")
+                        return TypoDecision(
+                            layout=layout,
+                            from_text=word,
+                            to_text=fixed_word,
+                            keys=fixed_keys,
+                            kind="swap",
+                            reason=f"typo:swap(trailing-apos, z:{tz:.1f})",
+                            to_zipf=tz,
+                        )
+
         if len(core) < 3:
             return None
 
