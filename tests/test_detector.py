@@ -373,6 +373,39 @@ class TestDetector(unittest.TestCase):
             res = self.det.suggest_minor_typo(keys, lay)
             self.assertIsNone(res, f"False positive typo fix on {word!r} [{lay}]: {res}")
 
+        # 1-char shifted space across two adjacent words (e.g. 'creat ebias' -> 'create bias')
+        space_fix = [
+            ("creat", "ebias", "us", "create bias"),
+            ("mak", "esure", "us", "make sure"),
+            ("wor", "kwith", "us", "work with"),
+            ("workw", "ith", "us", "work with"),
+            ("firs", "ttime", "us", "first time"),
+            ("goodi", "dea,", "us", "good idea,"),
+            ("שלו", "םעולם", "il", "שלום עולם"),
+            ("לגמר", "ינכון", "il", "לגמרי נכון"),
+        ]
+        for w1, w2, lay, expected in space_fix:
+            k1 = string_to_keystrokes(w1, lay)
+            k2 = string_to_keystrokes(w2, lay)
+            res = self.det.suggest_space_shift_typo(k1, k2, lay)
+            self.assertIsNotNone(res, f"Expected space-shift fix for {w1!r} {w2!r} [{lay}]")
+            self.assertEqual(res.to_text, expected)
+
+        for w1, w2, lay in [
+            ("install", "uinput", "us"),
+            ("use", "evdev", "us"),
+            ("run", "autoswitch", "us"),
+            ("hi", "uriva", "us"),
+            ("use", "npx", "us"),
+            ("hello", "world", "us"),
+        ]:
+            k1 = string_to_keystrokes(w1, lay)
+            k2 = string_to_keystrokes(w2, lay)
+            self.assertIsNone(
+                self.det.suggest_space_shift_typo(k1, k2, lay),
+                f"False positive space-shift fix on {w1!r} {w2!r}",
+            )
+
     def test_slash_commands_typed_in_hebrew_switch_to_us(self) -> None:
         """Slash commands typed while stuck in Hebrew (e.g. `.מק'` -> `/new`, `.יקךפ` -> `/help`)
         must switch cleanly both on word boundary and live mid-word, while keeping `.שלום`, `...שלום`,

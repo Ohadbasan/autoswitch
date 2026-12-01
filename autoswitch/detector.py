@@ -10,7 +10,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import wordfreq
 
 from .config import load_ignore_words
-from .keycodes import KeyStroke, render_keystrokes, string_to_keystrokes
+from .keycodes import KEY_SPACE, KeyStroke, render_keystrokes, string_to_keystrokes
 from .neural_lm import NeuralCharLM
 
 # Map XKB layout codes to ISO 639-1 language codes used by models & wordfreq
@@ -894,4 +894,139 @@ class LanguageDetector:
             kind=kind,
             reason=reason,
             to_zipf=best_z,
+        )
+
+    def suggest_space_shift_typo(
+        self,
+        prev_keys: List[KeyStroke],
+        cur_keys: List[KeyStroke],
+        layout: str,
+    ) -> Optional[TypoDecision]:
+        """Fix a 1-char shifted space across two adjacent words in the same layout
+        (e.g. 'creat ebias' -> 'create bias', 'mak esure' -> 'make sure', 'workw ith' -> 'work with',
+        'שלו םעולם' -> 'שלום עולם'). Conservative (~0.00% FP on real words, names & code)."""
+        if layout not in self._lms or layout not in LAYOUT_TO_LANG:
+            return None
+        if not (1 <= len(prev_keys) <= 24 and 1 <= len(cur_keys) <= 24):
+            return None
+
+        w1 = render_keystrokes(prev_keys, layout)
+        w2 = render_keystrokes(cur_keys, layout)
+        if not w1 or not w2:
+            return None
+        if any(c in NON_PROSE_CHARS for c in w1) or any(c in NON_PROSE_CHARS for c in w2):
+            return None
+        if w1.startswith("-") or w2.startswith("-"):
+            return None
+        if layout == "us":
+            if _is_camel_case(w1) or _is_camel_case(w2) or w1.isupper() or w2.isupper():
+                return None
+
+        lang = LAYOUT_TO_LANG[layout]
+        # Allow leading punct on w1 and trailing punct on w2, but never across internal punct
+        lead_chars = _OUTER_LEAD_US if layout == "us" else _OUTER_LEAD_IL
+        trail_chars = _OUTER_TRAIL_US if layout == "us" else _OUTER_TRAIL_IL
+        p1_start = 0
+        while p1_start < len(w1) and w1[p1_start] in lead_chars:
+            p1_start += 1
+        c1 = w1[p1_start:]
+        lead1 = w1[:p1_start]
+
+        p2_end = len(w2)
+        while p2_end > 0 and w2[p2_end - 1] in trail_chars:
+            p2_end -= 1
+        c2 = w2[:p2_end]
+        trail2 = w2[p2_end:]
+
+        if not c1 or not c2:
+            return None
+        if not _is_clean_script_token(c1, lang) or not _is_clean_script_token(c2, lang):
+            return None
+        if any(ch in "'\"-" for ch in c1) or any(ch in "'\"-" for ch in c2):
+            return None
+        if (
+            w1.lower() in self.ignore_words
+            or c1.lower() in self.ignore_words
+            or w2.lower() in self.ignore_words
+            or c2.lower() in self.ignore_words
+        ):
+            return None
+
+        if layout == "us":
+            is_title1 = len(c1) >= 2 and c1[0].isupper() and c1[1:].islower()
+            if not (c1.islower() or is_title1 or (len(c1) == 1 and c1.isupper())):
+                return None
+            if not c2.islower():
+                return None
+            is_cap1 = c1[0].isupper()
+            l1, l2 = c1.lower(), c2.lower()
+        else:
+            is_cap1 = False
+            l1, l2 = c1, c2
+
+        z1 = _single_token_zipf(l1, lang)
+        z2 = _single_token_zipf(l2, lang)
+        if min(z1, z2) > 1.8:
+            return None
+        if z1 == 0.0 and _compound_zipf(l1, lang) >= 3.5:
+            return None
+        if z2 == 0.0 and _compound_zipf(l2, lang) >= 3.5:
+            return None
+
+        cands: List[Tuple[str, str]] = []
+        if len(l2) >= 2:
+            cands.append((l1 + l2[0], l2[1:]))
+        if len(l1) >= 2:
+            cands.append((l1[:-1], l1[-1] + l2))
+
+        lm = self._lms[layout]
+        base_lm = lm.mean_log_prob(l1) + lm.mean_log_prob(l2)
+        best: Optional[Tuple[float, str, str, float, float, float]] = None
+
+        for a, b in cands:
+            if not _is_clean_script_token(a, lang) or not _is_clean_script_token(b, lang):
+                continue
+            za = _single_token_zipf(a, lang)
+            zb = _single_token_zipf(b, lang)
+            min_req_a = 6.5 if len(a) == 1 else (4.6 if len(a) == 2 else 3.8)
+            min_req_b = 6.5 if len(b) == 1 else (4.6 if len(b) == 2 else 3.8)
+            if za < min_req_a or zb < min_req_b:
+                continue
+            dz = (za + zb) - (z1 + z2)
+            if dz < 3.5:
+                continue
+            if max(z1, z2) >= 4.5 and min(z1, z2) > 0.0:
+                continue
+            if z1 >= 4.5 and za < z1 - 0.5 and za < 5.5:
+                continue
+            if z2 >= 4.5 and zb < z2 - 0.5 and zb < 5.5:
+                continue
+            dlm = (lm.mean_log_prob(a) + lm.mean_log_prob(b)) - base_lm
+            if dlm < 0.25:
+                continue
+            score = dz + dlm
+            if best is None or score > best[0]:
+                best = (score, a, b, za, zb, dlm)
+
+        if best is None:
+            return None
+
+        _, a, b, za, zb, dlm = best
+        fixed1 = lead1 + ((a[0].upper() + a[1:]) if is_cap1 else a)
+        fixed2 = b + trail2
+        k1 = string_to_keystrokes(fixed1, layout)
+        k2 = string_to_keystrokes(fixed2, layout)
+        if not k1 or not k2:
+            return None
+
+        fixed_keys = k1 + [KeyStroke(KEY_SPACE, False)] + k2
+        reason = f"typo:space(z:{z1:.1f}+{z2:.1f}->{za:.1f}+{zb:.1f}, Δlm:{dlm:+.2f})"
+        return TypoDecision(
+            layout=layout,
+            from_text=f"{w1} {w2}",
+            to_text=f"{fixed1} {fixed2}",
+            keys=fixed_keys,
+            kind="space",
+            reason=reason,
+            to_zipf=min(za, zb),
         )

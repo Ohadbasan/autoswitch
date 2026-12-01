@@ -924,13 +924,33 @@ class AutoSwitchDaemon:
             if is_enter:
                 self._open_single_quote = False
 
-            # Opt-out minimal single-char typo correction (repetition, adjacent swap, or omission)
+            # Opt-out minimal single-char typo correction (repetition, adjacent swap, omission,
+            # adjacent-key insertion, or 1-char shifted space across two words)
             if self.config.minor_typo_correction:
                 typo = (
                     preferred_typo
                     if preferred_typo is not None
                     else self.detector.suggest_minor_typo(keys, current_layout)
                 )
+                delete_typo_count = len(keys)
+                replaced_prev_word = False
+                if (
+                    typo is None
+                    and prior_chain
+                    and prior_chain[-1].layout == current_layout
+                    and prior_chain[-1].trigger is not None
+                    and prior_chain[-1].trigger.code == KEY_SPACE
+                    and (now - prior_chain[-1].timestamp) <= 6.0
+                ):
+                    prev_w = prior_chain[-1]
+                    space_typo = self.detector.suggest_space_shift_typo(
+                        prev_w.keys, keys, current_layout
+                    )
+                    if space_typo is not None:
+                        typo = space_typo
+                        delete_typo_count = len(prev_w.keys) + 1 + len(keys)
+                        replaced_prev_word = True
+
                 if typo is not None:
                     log.info(
                         "Minor typo fix [%s] (%s): %r -> %r",
@@ -940,11 +960,13 @@ class AutoSwitchDaemon:
                         typo.to_text,
                     )
                     if self._passthrough:
-                        ok_t = self._perform_typo_replace_passthrough(len(keys), typo.keys, trigger)
+                        ok_t = self._perform_typo_replace_passthrough(
+                            delete_typo_count, typo.keys, trigger
+                        )
                         trailing_t: List[KeyStroke] = []
                     else:
                         ok_t, trailing_t = self._perform_typo_replace_passive(
-                            len(keys), typo.keys, trigger, pending_batch=pending_batch
+                            delete_typo_count, typo.keys, trigger, pending_batch=pending_batch
                         )
                     if trailing_t:
                         for ks in trailing_t:
@@ -954,6 +976,8 @@ class AutoSwitchDaemon:
                                 self._word_buf.clear()
                     if ok_t:
                         self._switch_count += 1
+                        if replaced_prev_word and self._word_chain:
+                            self._word_chain.pop()
                         fixed_completed = CompletedWord(
                             keys=typo.keys,
                             trigger=trigger,

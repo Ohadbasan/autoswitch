@@ -898,15 +898,15 @@ class TestDaemonPassthrough(unittest.TestCase):
         """Default minor_typo_correction=True fixes 'swtich ', 'helllo ', 'uninstal ';
         setting minor_typo_correction=False disables it completely."""
         desktop, daemon = self._make_daemon("us")
-        for w in ["swtich", "helllo", "uninstal"]:
+        for w in ["swtich", "helllo", "uninstal", "fierst", "creat", "ebias"]:
             daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes(w, "us"), trailing_space=True))
-        self.assertEqual(desktop.text, "switch hello uninstall ")
+        self.assertEqual(desktop.text, "switch hello uninstall first create bias ")
         self.assertEqual(desktop.layout, "us")
 
         # Opt out via controller method (same as taskbar menu)
         daemon.set_minor_typo_correction(False)
         daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("swtich", "us"), trailing_space=True))
-        self.assertEqual(desktop.text, "switch hello uninstall swtich ")
+        self.assertEqual(desktop.text, "switch hello uninstall first create bias swtich ")
 
     def test_customizable_keyboard_toggle_hotkeys(self) -> None:
         """User can customize the keyboard-only toggle key (e.g. double Left Shift,
