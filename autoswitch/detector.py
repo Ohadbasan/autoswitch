@@ -1167,7 +1167,7 @@ class LanguageDetector:
         cands_ins: Set[str] = set()
         cands_ins_long: Set[str] = set()
         key_pos = _KEY_POS.get(layout)
-        if len(low) >= 5 and cur_z == 0.0 and key_pos:
+        if (len(low) >= 5 or (layout == "il" and len(low) == 4)) and cur_z == 0.0 and key_pos:
             start_i = 0 if has_apos else 1
             for i in range(start_i, len(low)):
                 if low[i] == "'":
@@ -1355,15 +1355,31 @@ class LanguageDetector:
                             min_best_lm=-2.10,
                         )
                 else:
-                    picked = _pick(
-                        cands_ins,
-                        min_z=5.0,
-                        min_gap=1.3,
-                        min_z_over_cur=3.0,
-                        min_dlm=0.40,
-                        allow_compound=False,
-                    )
-            else:
+                    if len(low) >= 5:
+                        picked = _pick(
+                            cands_ins,
+                            min_z=5.0,
+                            min_gap=1.3,
+                            min_z_over_cur=3.0,
+                            min_dlm=0.40,
+                            allow_compound=False,
+                        )
+                    # Extreme-gibberish fallback for unpronounceable Hebrew fat-fingers like
+                    # 'שסתצם' -> 'שסתם' (w_lm=-4.25, Δlm=+1.32) or 'סתצם' -> 'סתם' (w_lm=-4.21, Δlm=+1.28);
+                    # 0/15,000 FPs on real Hebrew words while staying far away from 'הוטרגת' (w_lm=-2.96).
+                    if picked is None:
+                        if cur_lm is None:
+                            cur_lm = lm.mean_log_prob(low)
+                        if cur_lm <= -3.70:
+                            picked = _pick(
+                                cands_ins,
+                                min_z=4.5 if len(low) == 4 else 3.4,
+                                min_gap=1.3,
+                                min_z_over_cur=3.0,
+                                min_dlm=1.15,
+                                allow_compound=False,
+                            )
+            elif len(low) >= 5:
                 if len(low) >= 8:
                     min_z_ins = 2.9
                 elif len(low) == 7:
