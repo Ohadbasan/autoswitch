@@ -739,10 +739,12 @@ class LanguageDetector:
                     cands_omit.add(pre + ch + suf)
             cands_omit.discard(low)
 
-        # Candidate set 3: single-char adjacent-key fat-finger insertion (e.g. 'fierst' -> 'first',
-        # 'switcgh' -> 'switch', 'keyboadrd' -> 'keyboard'). Restricted to OOV len>=5 words, skipping
-        # index 0 (protects tech prefixes like 'uinput'/'fstring' & Hebrew proclitics) and trailing 's'.
+        # Candidate set 3: single-char insertion (e.g. adjacent-key fat-finger 'fierst' -> 'first',
+        # 'switcgh' -> 'switch', or anticipatory internal insertion on long OOV words like
+        # 'subsicriptions' -> 'subscriptions'). Restricted to OOV words, skipping index 0
+        # (protects tech prefixes like 'uinput'/'fstring' & Hebrew proclitics) and trailing 's'.
         cands_ins: Set[str] = set()
+        cands_ins_long: Set[str] = set()
         key_pos = _KEY_POS.get(layout)
         if not has_apos and len(low) >= 5 and cur_z == 0.0 and key_pos:
             for i in range(1, len(low)):
@@ -750,11 +752,15 @@ class LanguageDetector:
                     continue
                 adj_left = _keys_adjacent(low[i], low[i - 1], key_pos)
                 adj_right = (i + 1 < len(low)) and _keys_adjacent(low[i], low[i + 1], key_pos)
+                c = low[:i] + low[i + 1 :]
+                if c == low:
+                    continue
                 if adj_left or adj_right:
-                    c = low[:i] + low[i + 1 :]
-                    if c != low:
-                        cands_ins.add(c)
+                    cands_ins.add(c)
+                elif len(low) >= 8 and i < len(low) - 1:
+                    cands_ins_long.add(c)
             cands_ins -= (cands_rep | cands_swap)
+            cands_ins_long -= (cands_rep | cands_swap | cands_ins)
 
         lm = self._lms[layout]
         cur_lm: Optional[float] = None
@@ -858,14 +864,30 @@ class LanguageDetector:
                 kind = "omit"
 
         if picked is None and cands_ins:
-            min_z_ins = 4.6 if len(low) == 5 else 3.8
-            min_dlm_ins = max(0.15, 0.90 / len(low))
+            if len(low) >= 8:
+                min_z_ins = 2.9
+            elif len(low) == 5:
+                min_z_ins = 4.6
+            else:
+                min_z_ins = 3.8
+            min_dlm_ins = max(0.10, 0.90 / len(low))
             picked = _pick(
                 cands_ins,
                 min_z=min_z_ins,
                 min_gap=1.3,
                 min_z_over_cur=3.0,
                 min_dlm=min_dlm_ins,
+                allow_compound=True,
+            )
+            if picked is not None:
+                kind = "insert"
+        if picked is None and cands_ins_long:
+            picked = _pick(
+                cands_ins_long,
+                min_z=2.9,
+                min_gap=1.3,
+                min_z_over_cur=3.0,
+                min_dlm=max(0.10, 1.50 / len(low)),
                 allow_compound=True,
             )
             if picked is not None:
