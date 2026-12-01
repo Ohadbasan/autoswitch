@@ -33,6 +33,10 @@ NON_PROSE_CHARS = set("0123456789_@=+*&|$#%^~\\<>")
 # the body so the neural CharGRU & wordfreq evaluate the actual word/handle instead of <UNK>.
 LEADING_SIGILS = frozenset({"@", "#"})
 
+# Hebrew final-form letters (sofit) that never appear non-finally in real Hebrew words.
+# English 'o'/'i'/'l' map to 'ם'/'ן'/'ך', making 3-char prefixes like 'נםנ' ('bob') impossible in Hebrew.
+_HEBREW_SOFIT = frozenset("ךםןףץ")
+
 # Natural outer punctuation per layout (used only to extract clean token for wordfreq lookup;
 # the neural CharGRU always scores the full raw string including all punctuation & casing)
 _OUTER_LEAD_US = set('(["{\'')
@@ -402,7 +406,7 @@ class LanguageDetector:
         Conservative by design (~0.0% false positives on real words & code)."""
         if current_layout not in self._lms:
             return None
-        if len(keys) < 4 or len(keys) > 20:
+        if len(keys) < 3 or len(keys) > 20:
             return None
         # Never fire while Shift is held on the current key (protects ALL-CAPS acronyms & Shift rollover)
         if keys[-1].shift:
@@ -416,7 +420,7 @@ class LanguageDetector:
         slash_prefix = False
         eval_keys = keys
         eval_cur = current_text
-        if len(keys) >= 5 and current_text[0] in LEADING_SIGILS:
+        if len(keys) >= 4 and current_text[0] in LEADING_SIGILS:
             first_char = current_text[0]
             if all(
                 render_keystrokes(keys[:1], l) == first_char
@@ -438,7 +442,7 @@ class LanguageDetector:
             slash_prefix = True
             eval_keys = keys[1:]
             eval_cur = current_text[1:]
-        min_eval_len = 3 if slash_prefix else 4
+        min_eval_len = 3 if current_layout == "il" else 4
         if len(eval_keys) < min_eval_len:
             return None
 
@@ -464,6 +468,18 @@ class LanguageDetector:
         cur_prefs = self._prefixes.get(current_layout)
         if cur_prefs is not None and eval_cur.lower() in cur_prefs:
             return None
+
+        is_short_il = len(eval_keys) == 3 and not slash_prefix
+        has_nonfinal_sofit = False
+        if is_short_il:
+            # Never fire mid-word on a 2-letter Hebrew word + comma (e.g. 'גם,', 'עם,', 'נם,')
+            if eval_cur.endswith(","):
+                return None
+            has_nonfinal_sofit = any(c in _HEBREW_SOFIT for c in eval_cur[:-1])
+            # Protect 2-letter Hebrew geresh abbreviations (e.g. "דק'", "רש'") unless a final
+            # letter already precedes the geresh (e.g. "ים'" -> "how", "מם'" -> "now").
+            if eval_cur.endswith("'") and not has_nonfinal_sofit:
+                return None
 
         cur_lm = self._lms[current_layout]
         cur_lang = LAYOUT_TO_LANG[current_layout]
@@ -492,11 +508,13 @@ class LanguageDetector:
             if lp_cur is None:
                 lp_cur = cur_lm.prefix_mean_log_prob(eval_cur)
                 cur_z = float(wordfreq.zipf_frequency(eval_cur, cur_lang))
-                if lp_cur > -3.25:
+                max_lp_cur = (-4.8 if has_nonfinal_sofit else -5.5) if is_short_il else -3.25
+                if lp_cur > max_lp_cur:
                     return None
 
             lp_tgt = self._lms[layout].prefix_mean_log_prob(eval_tgt)
-            if lp_tgt < -3.2:
+            min_lp_tgt = (-3.85 if tgt_z >= 3.5 else -3.2) if is_short_il else -3.2
+            if lp_tgt < min_lp_tgt:
                 continue
 
             lm_delta = lp_tgt - lp_cur
@@ -504,18 +522,22 @@ class LanguageDetector:
             effective_ctx = 0 if peeled_prefix else context_words
             ctx_bump = 0.65 if effective_ctx >= 1 else 0.0
 
-            # Path A: pure neural prefix impossibility (fires mid-word even before target finishes)
-            path_a = (lp_cur <= -3.75) and (lm_delta >= (1.65 + ctx_bump))
-            # Path B: high-frequency completed target word while current prefix is absent from top-50k
-            path_b = (
-                (cur_z or 0.0) == 0.0
-                and tgt_z >= 3.8
-                and lp_cur <= -3.25
-                and lm_delta >= (1.05 + 0.4 * ctx_bump)
-                and total_delta >= (4.2 + ctx_bump)
-            )
-            if not (path_a or path_b):
-                continue
+            if is_short_il:
+                if lm_delta < (2.2 + ctx_bump):
+                    continue
+            else:
+                # Path A: pure neural prefix impossibility (fires mid-word even before target finishes)
+                path_a = (lp_cur <= -3.75) and (lm_delta >= (1.65 + ctx_bump))
+                # Path B: high-frequency completed target word while current prefix is absent from top-50k
+                path_b = (
+                    (cur_z or 0.0) == 0.0
+                    and tgt_z >= 3.8
+                    and lp_cur <= -3.25
+                    and lm_delta >= (1.05 + 0.4 * ctx_bump)
+                    and total_delta >= (4.2 + ctx_bump)
+                )
+                if not (path_a or path_b):
+                    continue
 
             if best_target is None or total_delta > best_target[4]:
                 best_target = (layout, eval_tgt, lp_tgt, tgt_z, total_delta)

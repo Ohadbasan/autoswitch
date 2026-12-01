@@ -834,6 +834,30 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop2.layout, "us")
         self.assertEqual(desktop2.switch_calls, 1)
 
+        # Typing 3-char 'bob' while in Hebrew ('נםנ') must switch live immediately without Space!
+        desktop3, daemon3 = self._make_daemon("il")
+        evs3 = _tap_keystrokes(desktop3, string_to_keystrokes("bob", "us"), trailing_space=False)
+        daemon3.process_events(evs3)
+        self.assertEqual(desktop3.text, "bob")
+        self.assertEqual(desktop3.layout, "us")
+        self.assertEqual(desktop3.switch_calls, 1)
+
+        # Continuing to type ('by') extends cleanly without double-switching
+        evs3_more = _tap_keystrokes(desktop3, string_to_keystrokes("by", "us"), trailing_space=True)
+        daemon3.process_events(evs3_more)
+        self.assertEqual(desktop3.text, "bobby ")
+        self.assertEqual(desktop3.layout, "us")
+        self.assertEqual(desktop3.switch_calls, 1)
+
+        # Also works immediately mid-sentence right after Hebrew context
+        desktop4, daemon4 = self._make_daemon("il")
+        evs4 = _tap_keystrokes(desktop4, string_to_keystrokes("שלום", "il"), trailing_space=True)
+        evs4 += _tap_keystrokes(desktop4, string_to_keystrokes("bob", "us"), trailing_space=False)
+        daemon4.process_events(evs4)
+        self.assertEqual(desktop4.text, "שלום bob")
+        self.assertEqual(desktop4.layout, "us")
+        self.assertEqual(desktop4.switch_calls, 1)
+
     def test_mid_word_switches_at_grok_even_after_hebrew(self) -> None:
         """Typing '@ערםל' (even mid-sentence after Hebrew) must switch live to '@grok'."""
         desktop, daemon = self._make_daemon("il")

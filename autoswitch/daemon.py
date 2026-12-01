@@ -1357,7 +1357,7 @@ class AutoSwitchDaemon:
                     and self.enabled
                     and self.config.mid_word_switch
                     and not self._word_mid_switched
-                    and len(self._word_buf) >= 3
+                    and len(self._word_buf) >= 2
                     and not shift
                     and self._try_mid_word_switch(ks)
                 ):

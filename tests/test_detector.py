@@ -234,12 +234,24 @@ class TestDetector(unittest.TestCase):
             ("something", "us", "il"),
             ("working", "us", "il"),
             ("@grok", "us", "il"),
+            # 3-char impossible Hebrew prefixes (e.g. non-final sofit 'ם'/'ן'/'ך' from o/i/l)
+            ("bob", "us", "il"),
+            ("you", "us", "il"),
+            ("for", "us", "il"),
+            ("not", "us", "il"),
+            ("lol", "us", "il"),
+            ("git", "us", "il"),
+            ("who", "us", "il"),
+            ("how", "us", "il"),
+            ("now", "us", "il"),
+            ("out", "us", "il"),
+            ("@bob", "us", "il"),
         ]:
             keys = string_to_keystrokes(intended, tgt)
             fired = any(
                 (d := self.det.detect_prefix(keys[:k], src, ["us", "il"])) is not None
                 and d.to_layout == tgt
-                for k in range(4, len(keys) + 1)
+                for k in range(3, len(keys) + 1)
             )
             self.assertTrue(fired, f"Expected mid-word prefix switch for {intended!r} ({src}->{tgt})")
 
@@ -255,11 +267,34 @@ class TestDetector(unittest.TestCase):
             ("@dataclass", "us"),
             ("HTTP", "us"),
             ("getElementById", "us"),
+            # 3-char US CLI/tech acronyms must never mid-word trigger
+            ("npx", "us"),
+            ("ctx", "us"),
+            ("btn", "us"),
+            ("npm", "us"),
+            ("afk", "us"),
+            ("csv", "us"),
+            ("env", "us"),
+            ("sdk", "us"),
+            ("tbh", "us"),
+            ("pkt", "us"),
+            # Real Hebrew words, 2-letter Hebrew words + comma, and geresh abbreviations
             ("כמובן", "il"),
             ("לגמרי", "il"),
+            ("גם,", "il"),
+            ("עם,", "il"),
+            ("אם,", "il"),
+            ("נם,", "il"),
+            ("כן,", "il"),
+            ("דק'", "il"),
+            ("רש'", "il"),
+            ("עמ'", "il"),
+            ("מס'", "il"),
+            ("צ'יפס", "il"),
+            ("ג'ינס", "il"),
         ]:
             keys = string_to_keystrokes(safe, layout)
-            for k in range(4, len(keys) + 1):
+            for k in range(3, len(keys) + 1):
                 d = self.det.detect_prefix(keys[:k], layout, ["us", "il"])
                 self.assertIsNone(d, f"Mid-word false positive on {safe!r} at char {k}: {d}")
 
