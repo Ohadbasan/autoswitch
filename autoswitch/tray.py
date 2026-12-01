@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import struct
 import sys
@@ -18,59 +19,114 @@ from .config import TOGGLE_HOTKEY_OPTIONS, toggle_hotkey_label
 
 log = logging.getLogger("autoswitch.tray")
 
+_LINUX_ICON_SIZES = (16, 24, 32, 48)
+
+
+def _dist_seg(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+    dx = x2 - x1
+    dy = y2 - y1
+    l2 = dx * dx + dy * dy
+    if l2 == 0.0:
+        return math.hypot(px - x1, py - y1)
+    t = ((px - x1) * dx + (py - y1) * dy) / l2
+    if t < 0.0:
+        t = 0.0
+    elif t > 1.0:
+        t = 1.0
+    return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+def _sdf_coverage(dist: float, aa: float) -> float:
+    v = 0.5 - dist / aa
+    if v <= 0.0:
+        return 0.0
+    if v >= 1.0:
+        return 1.0
+    return v
+
+
+def _blend_gray_over(
+    dst: Tuple[float, float], src_luma: float, src_alpha: float
+) -> Tuple[float, float]:
+    """Alpha-composite a monochrome (luma in 0..255, alpha in 0..1) sample over dst."""
+    dl, da = dst
+    out_a = src_alpha + da * (1.0 - src_alpha)
+    if out_a <= 1e-6:
+        return (0.0, 0.0)
+    out_l = (src_luma * src_alpha + dl * da * (1.0 - src_alpha)) / out_a
+    return (out_l, out_a)
+
 
 def _render_icon_rgba(active: bool, size: int = 24) -> bytearray:
-    """Render a crisp 24x24 RGBA icon directly in Python (no Pillow/files needed).
-    Active: dark slate rounded badge with crisp white 'A' + teal accent bar.
-    Paused: muted gray rounded badge with crisp white pause bars '||'."""
+    """Render a crisp, minimal white/black swap-arrows ('⇄') RGBA icon in pure Python.
+
+    Active: clean white opposite swap arrows with a subtle black keyline so it reads
+            natively on dark toolbars and stays legible on light panels.
+    Paused: dimmed swap arrows with a crisp diagonal slash ('\\')."""
     buf = bytearray(size * size * 4)
-    bg = (24, 24, 27, 255) if active else (115, 115, 120, 235)
-    accent = (56, 189, 248, 255) if active else (163, 163, 168, 255)
-    fg = (255, 255, 255, 255)
-    r = 5.0
+    px = 1.0 / size
+    aa = 1.15 * px
 
-    def set_px(x: int, y: int, col: Tuple[int, int, int, int]) -> None:
-        if 0 <= x < size and 0 <= y < size:
-            off = (y * size + x) * 4
-            buf[off : off + 4] = bytes(col)
+    # Opposite horizontal swap arrows matching the autoswitch mark (⇄),
+    # with clear vertical separation so small 16px icons stay crisp.
+    arrow_segs = (
+        # Top arrow pointing right
+        (0.18, 0.31, 0.80, 0.31),
+        (0.64, 0.165, 0.80, 0.31),
+        (0.64, 0.455, 0.80, 0.31),
+        # Bottom arrow pointing left
+        (0.82, 0.69, 0.20, 0.69),
+        (0.36, 0.545, 0.20, 0.69),
+        (0.36, 0.835, 0.20, 0.69),
+    )
 
-    # Rounded square background
+    stroke_r = max(0.052, 0.78 * px)
+    outline_w = max(0.038, 0.85 * px)
+    slash_r = max(0.044, 0.68 * px)
+    slash_gap = max(0.052, 1.0 * px)
+
     for y in range(size):
+        uy = (y + 0.5) * px
+        row_off = y * size * 4
         for x in range(size):
-            dx = max(r - x, 0.0, x - (size - 1 - r))
-            dy = max(r - y, 0.0, y - (size - 1 - r))
-            if dx * dx + dy * dy <= r * r:
-                set_px(x, y, bg)
+            ux = (x + 0.5) * px
+            d_raw = min(_dist_seg(ux, uy, x1, y1, x2, y2) for x1, y1, x2, y2 in arrow_segs)
+            d_fg = d_raw - stroke_r
+            d_bg = d_fg - outline_w
 
-    if active:
-        # Crisp 'A' + subtle Hebrew-to-Latin bottom bar
-        glyph_a = [
-            "....##....",
-            "...####...",
-            "..##..##..",
-            ".##....##.",
-            ".##....##.",
-            ".########.",
-            ".##....##.",
-            ".##....##.",
-            ".##....##.",
-        ]
-        ox, oy = 7, 5
-        for gy, row in enumerate(glyph_a):
-            for gx, ch in enumerate(row):
-                if ch == "#":
-                    set_px(ox + gx, oy + gy, fg)
-        # Accent underline bar showing active status
-        for y in range(17, 19):
-            for x in range(6, 18):
-                set_px(x, y, accent)
-    else:
-        # Pause icon ('||')
-        for y in range(6, 18):
-            for x in range(7, 10):
-                set_px(x, y, fg)
-            for x in range(14, 17):
-                set_px(x, y, fg)
+            sample = (0.0, 0.0)
+            if active:
+                a_out = _sdf_coverage(d_bg, aa) * 0.85
+                if a_out > 0.0:
+                    sample = _blend_gray_over(sample, 0.0, a_out)
+                a_fg = _sdf_coverage(d_fg, aa)
+                if a_fg > 0.0:
+                    sample = _blend_gray_over(sample, 255.0, a_fg)
+            else:
+                d_slash = _dist_seg(ux, uy, 0.17, 0.17, 0.83, 0.83) - slash_r
+                cut_mask = 1.0 - _sdf_coverage(d_slash - slash_gap, aa)
+
+                a_out = _sdf_coverage(d_bg, aa) * 0.55 * cut_mask
+                if a_out > 0.0:
+                    sample = _blend_gray_over(sample, 0.0, a_out)
+                a_fg = _sdf_coverage(d_fg, aa) * 0.55 * cut_mask
+                if a_fg > 0.0:
+                    sample = _blend_gray_over(sample, 255.0, a_fg)
+
+                a_so = _sdf_coverage(d_slash - outline_w, aa) * 0.85
+                if a_so > 0.0:
+                    sample = _blend_gray_over(sample, 0.0, a_so)
+                a_sf = _sdf_coverage(d_slash, aa) * 0.95
+                if a_sf > 0.0:
+                    sample = _blend_gray_over(sample, 255.0, a_sf)
+
+            luma = min(255, int(round(sample[0])))
+            alpha = min(255, int(round(sample[1] * 255.0)))
+            off = row_off + x * 4
+            buf[off] = luma
+            buf[off + 1] = luma
+            buf[off + 2] = luma
+            buf[off + 3] = alpha
 
     return buf
 
@@ -237,8 +293,14 @@ class LinuxStatusNotifierTray(BaseTray):
         self._sni_reg_id = 0
         self._menu_reg_id = 0
         self._revision = 1
-        self._icon_active = _rgba_to_argb_network(_render_icon_rgba(True, 24))
-        self._icon_paused = _rgba_to_argb_network(_render_icon_rgba(False, 24))
+        self._icons_active = [
+            (sz, sz, _rgba_to_argb_network(_render_icon_rgba(True, sz)))
+            for sz in _LINUX_ICON_SIZES
+        ]
+        self._icons_paused = [
+            (sz, sz, _rgba_to_argb_network(_render_icon_rgba(False, sz)))
+            for sz in _LINUX_ICON_SIZES
+        ]
         self._GLib = None
         self._Gio = None
 
@@ -423,8 +485,8 @@ class LinuxStatusNotifierTray(BaseTray):
         if prop_name in ("IconName", "AttentionIconName", "OverlayIconName"):
             return GLib.Variant("s", "")
         if prop_name == "IconPixmap":
-            pix = self._icon_active if enabled else self._icon_paused
-            return GLib.Variant("a(iiay)", [(24, 24, pix)])
+            pixmaps = self._icons_active if enabled else self._icons_paused
+            return GLib.Variant("a(iiay)", pixmaps)
         if prop_name == "Menu":
             return GLib.Variant("o", "/MenuBar")
         if prop_name == "ItemIsMenu":

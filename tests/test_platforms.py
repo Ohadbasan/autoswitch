@@ -67,15 +67,26 @@ class TestCrossPlatformMappings(unittest.TestCase):
         self.assertIsNone(parse_mac_input_source_id("com.apple.keylayout.Russian"))
 
     def test_tray_icon_pixmap_rendering(self) -> None:
-        from autoswitch.tray import _render_icon_rgba, _rgba_to_argb_network
+        from autoswitch.tray import _LINUX_ICON_SIZES, _render_icon_rgba, _rgba_to_argb_network
 
-        active = _render_icon_rgba(True, 24)
-        paused = _render_icon_rgba(False, 24)
-        self.assertEqual(len(active), 24 * 24 * 4)
-        self.assertEqual(len(paused), 24 * 24 * 4)
-        self.assertNotEqual(active, paused)
-        argb = _rgba_to_argb_network(active)
-        self.assertEqual(len(argb), 24 * 24 * 4)
+        for size in _LINUX_ICON_SIZES:
+            active = _render_icon_rgba(True, size)
+            paused = _render_icon_rgba(False, size)
+            self.assertEqual(len(active), size * size * 4)
+            self.assertEqual(len(paused), size * size * 4)
+            self.assertNotEqual(active, paused)
+            # Strictly white/black monochrome (R == G == B for every pixel) with visible foreground
+            for buf in (active, paused):
+                has_visible = False
+                for i in range(0, len(buf), 4):
+                    r, g, b, a = buf[i], buf[i + 1], buf[i + 2], buf[i + 3]
+                    self.assertEqual(r, g)
+                    self.assertEqual(g, b)
+                    if a > 200:
+                        has_visible = True
+                self.assertTrue(has_visible)
+            argb = _rgba_to_argb_network(active)
+            self.assertEqual(len(argb), size * size * 4)
 
     def test_evdev_atomic_grab_never_sticks_held_keys(self) -> None:
         """_try_grab_device_atomically must refuse to grab while keys are held AND
