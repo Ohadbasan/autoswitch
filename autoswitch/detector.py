@@ -1114,6 +1114,27 @@ class LanguageDetector:
         )
         if picked is not None:
             kind = "repeat" if picked[0] in cands_rep else "swap"
+        elif layout == "il" and cur_z <= 1.5 and cands_rep:
+            # High-frequency Hebrew non-trailing double-tap typos (e.g. 'ככבר' -> 'כבר',
+            # 'לככל' -> 'לכל', 'צרייך' -> 'צריך', 'לההיות' -> 'להיות') often have modest
+            # char-LM delta despite an overwhelming Zipf jump (>= 5.7, +4.2 over cur_z).
+            non_trailing_rep = {
+                low[:i] + low[i + 1 :]
+                for i in range(len(low) - 1)
+                if low[i] == low[i + 1]
+                and (low[:i] + low[i + 1 :]) in cands_rep
+                and (i < len(low) - 2 or (i > 0 and low[i - 1] == low[i]))
+            }
+            if non_trailing_rep:
+                picked = _pick(
+                    non_trailing_rep,
+                    min_z=5.7,
+                    min_gap=1.0,
+                    min_z_over_cur=4.2,
+                    min_dlm=0.08,
+                )
+                if picked is not None:
+                    kind = "repeat"
         elif cands_apos_roll:
             picked = _pick(
                 cands_apos_roll,
