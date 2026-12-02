@@ -9,6 +9,8 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -197,6 +199,11 @@ class AutoSwitchDaemon:
         self._recent_switches: Deque[dict] = deque(maxlen=15)
         self._switch_count = 0
         self._started_at = time.time()
+        self._notify_lock = threading.Lock()
+        self._pending_notify_msg: Optional[str] = None
+        self._notify_worker_running = False
+        self._notify_id = 0
+        self._notify_bus = None
 
     @property
     def _passthrough(self) -> bool:
@@ -1479,14 +1486,90 @@ class AutoSwitchDaemon:
     def _notify(self, message: str) -> None:
         if not self._owns_vkbd:
             return
+        with self._notify_lock:
+            self._pending_notify_msg = message
+            if self._notify_worker_running:
+                return
+            self._notify_worker_running = True
+        threading.Thread(
+            target=self._drain_notifications,
+            name="autoswitch-notify",
+            daemon=True,
+        ).start()
+
+    def _drain_notifications(self) -> None:
+        while True:
+            with self._notify_lock:
+                msg = self._pending_notify_msg
+                self._pending_notify_msg = None
+                if msg is None:
+                    self._notify_worker_running = False
+                    return
+            try:
+                self._send_notification(msg)
+            except Exception:
+                pass
+
+    def _send_linux_dbus_notification(self, message: str) -> bool:
+        """Send a transient, in-place-replacing Freedesktop D-Bus notification on Linux
+        so GNOME Shell / KDE / etc. never accumulate stale toggle banners in the tray."""
+        if not sys.platform.startswith("linux"):
+            return False
+        try:
+            from gi.repository import Gio, GLib
+
+            if self._notify_bus is None:
+                self._notify_bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            hints = {
+                "transient": GLib.Variant("b", True),
+                "x-canonical-private-synchronous": GLib.Variant("s", "autoswitch"),
+            }
+            params = GLib.Variant(
+                "(susssasa{sv}i)",
+                (
+                    "autoswitch",
+                    int(self._notify_id),
+                    "",
+                    "autoswitch",
+                    message,
+                    [],
+                    hints,
+                    1500,
+                ),
+            )
+            res = self._notify_bus.call_sync(
+                "org.freedesktop.Notifications",
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "Notify",
+                params,
+                GLib.VariantType.new("(u)"),
+                Gio.DBusCallFlags.NONE,
+                500,
+                None,
+            )
+            self._notify_id = int(res.unpack()[0])
+            return True
+        except Exception:
+            self._notify_bus = None
+            self._notify_id = 0
+            return False
+
+    def _send_notification(self, message: str) -> None:
+        if self._send_linux_dbus_notification(message):
+            return
         notify_bin = shutil.which("notify-send")
         if notify_bin:
             try:
                 subprocess.Popen(
                     [
                         notify_bin,
+                        "-a",
+                        "autoswitch",
                         "-t",
                         "1500",
+                        "-h",
+                        "boolean:transient:true",
                         "-h",
                         "string:x-canonical-private-synchronous:autoswitch",
                         "autoswitch",

@@ -303,6 +303,11 @@ class TestDetector(unittest.TestCase):
         # Must fix clear single-char repetitions, adjacent swaps, and omissions
         should_fix = [
             ("teh", "us", "the"),
+            ("thse", "us", "these"),
+            ("Thse", "us", "These"),
+            ("suers", "us", "users"),
+            ("todya", "us", "today"),
+            ("agani", "us", "again"),
             ("swtich", "us", "switch"),
             ("swtiched", "us", "switched"),
             ("latnecy", "us", "latency"),

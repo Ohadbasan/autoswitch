@@ -1281,6 +1281,16 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop3j.text, "so i do to think ")
         self.assertEqual(desktop3j.layout, "us")
 
+        # 3k) 'thse suers' -> 'these users' in full prose sentence
+        desktop3k, daemon3k = self._make_daemon("us")
+        for w in "i'm seeing some motion last few days, investigate how we got it and if thse suers are actually paying".split():
+            daemon3k.process_events(_tap_keystrokes(desktop3k, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(
+            desktop3k.text,
+            "i'm seeing some motion last few days, investigate how we got it and if these users are actually paying ",
+        )
+        self.assertEqual(desktop3k.layout, "us")
+
         # 4) Alt+Enter fixes 'senstence:' cleanly and preserves Alt+Enter shortcut with zero stuck keys
         desktop4, daemon4 = self._make_daemon("us")
         evs4 = _tap_keystrokes(desktop4, string_to_keystrokes("senstence:", "us"), trailing_space=False)
@@ -1566,6 +1576,51 @@ class TestDaemonPassthrough(unittest.TestCase):
         for w in ("elad:", "itay", "liad", "beseder"):
             daemon6.process_events(_tap_keystrokes(desktop6, string_to_keystrokes(w, "us"), trailing_space=True))
         self.assertEqual(desktop6.text, "elad: itay liad beseder ")
+
+    def test_linux_notifications_are_transient_and_replace_in_place(self) -> None:
+        """Linux enable/disable notifications must pass transient=True and reuse replaces_id
+        so GNOME Shell never accumulates stale notifications in the notification tray."""
+        _, daemon = self._make_daemon("us")
+        calls = []
+
+        class _FakeResult:
+            def __init__(self, nid: int) -> None:
+                self._nid = nid
+
+            def unpack(self):
+                return (self._nid,)
+
+        class _FakeBus:
+            def call_sync(self, bus_name, obj_path, iface, method, params, reply_type, flags, timeout, cancellable):
+                unpacked = params.unpack()
+                calls.append(unpacked)
+                replaces_id = unpacked[1]
+                return _FakeResult(replaces_id if replaces_id else 77)
+
+        daemon._notify_bus = _FakeBus()
+        with patch("autoswitch.daemon.sys.platform", "linux"):
+            self.assertTrue(daemon._send_linux_dbus_notification("Paused"))
+            self.assertTrue(daemon._send_linux_dbus_notification("Active"))
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][1], 0)
+        self.assertEqual(calls[0][4], "Paused")
+        self.assertTrue(calls[0][6]["transient"])
+        self.assertEqual(calls[0][6]["x-canonical-private-synchronous"], "autoswitch")
+        # Second notification replaces the first in-place via its returned ID
+        self.assertEqual(calls[1][1], 77)
+        self.assertEqual(calls[1][4], "Active")
+        self.assertTrue(calls[1][6]["transient"])
+
+        # Fallback to notify-send also includes transient hint
+        popen_cmds = []
+        with patch.object(daemon, "_send_linux_dbus_notification", return_value=False), \
+             patch("autoswitch.daemon.shutil.which", side_effect=lambda name: "/usr/bin/notify-send" if name == "notify-send" else None), \
+             patch("autoswitch.daemon.subprocess.Popen", side_effect=lambda cmd, **kw: popen_cmds.append(cmd)):
+            daemon._send_notification("Paused")
+        self.assertEqual(len(popen_cmds), 1)
+        self.assertIn("boolean:transient:true", popen_cmds[0])
+        self.assertIn("string:x-canonical-private-synchronous:autoswitch", popen_cmds[0])
 
 
 if __name__ == "__main__":

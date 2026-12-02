@@ -341,6 +341,7 @@ _EN_COMMON_MISSPELLINGS: Dict[str, str] = {
     "suprise": "surprise",
     "suprised": "surprised",
     "thier": "their",
+    "thse": "these",
     "tommorrow": "tomorrow",
     "tomorow": "tomorrow",
     "trully": "truly",
@@ -1769,7 +1770,7 @@ class LanguageDetector:
             if layout == "us" and cur_z == 0.0 and not has_apos and not has_triple and len(low) == 4:
                 min_dlm_rs = 1.00
             elif layout == "us" and cur_z == 0.0 and not has_apos and not has_triple and len(low) == 5:
-                min_dlm_rs = 0.65
+                min_dlm_rs = 0.48
             else:
                 min_dlm_rs = max(0.08, 0.70 / len(low))
         else:
