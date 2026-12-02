@@ -30,18 +30,25 @@ from .keycodes import (
     KEY_BACKSPACE,
     KEY_C,
     KEY_COMMA,
+    KEY_DELETE,
+    KEY_DOWN,
     KEY_E,
+    KEY_END,
     KEY_F,
+    KEY_HOME,
     KEY_L,
+    KEY_LEFT,
     KEY_LEFTCTRL,
     KEY_LEFTSHIFT,
     KEY_MINUS,
     KEY_PAUSE,
+    KEY_RIGHT,
     KEY_RIGHTALT,
     KEY_RIGHTCTRL,
     KEY_RIGHTSHIFT,
     KEY_SCROLLLOCK,
     KEY_SPACE,
+    KEY_UP,
     KEY_V,
     KEY_Y,
     KEY_Z,
@@ -68,7 +75,10 @@ log = logging.getLogger("autoswitch")
 # to foreign/English words (e.g. 'ש-worker', 'ב-github', 'ה-backend', 'שה-server').
 _HEBREW_PROCLITIC_CHARS = frozenset("משהוכלב")
 _TYPO_UNDO_WINDOW_S = 15.0
+_TYPO_RECENT_WINDOW_S = 120.0
+_TYPO_EDIT_RETYPE_WINDOW_S = 20.0
 _MAX_SUPPRESSED_TYPOS = 500
+_CURSOR_EDIT_KEYS = frozenset({KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_HOME, KEY_END, KEY_DELETE})
 
 
 def _typo_suppression_key(layout: str, text: str) -> Tuple[str, str]:
@@ -178,10 +188,12 @@ class AutoSwitchDaemon:
         self._extra_space_at: float = 0.0
         self._shortcut_restore_layout: Optional[str] = None
         # Session-level undo suppression: if the user undoes/edits a minor typo fix
-        # (Backspace >= 2 into the fixed word, Ctrl+Backspace, Ctrl+Z, or immediately re-typing
-        # the exact original word), never fight the user by re-correcting that word again.
+        # (Backspace >= 2 into the fixed word, Ctrl+Backspace, Ctrl+Z, or repositioning/deleting
+        # back to re-type the exact original word), never fight the user by re-correcting it again.
         self._suppressed_typos: Dict[Tuple[str, str], float] = {}
         self._pending_typo_undo: Optional[Tuple[str, str, float, int, bool]] = None
+        self._recent_typo_fixes: Deque[Tuple[str, str, float]] = deque(maxlen=15)
+        self._cursor_edited_at: float = 0.0
         self._recent_switches: Deque[dict] = deque(maxlen=15)
         self._switch_count = 0
         self._started_at = time.time()
@@ -276,6 +288,13 @@ class AutoSwitchDaemon:
             if (now - t_ts) <= _TYPO_UNDO_WINDOW_S and key == (t_lay, t_norm):
                 self._suppress_typo(t_lay, t_norm, "retyped")
                 return True
+        if self._cursor_edited_at > 0.0 and (now - self._cursor_edited_at) <= _TYPO_EDIT_RETYPE_WINDOW_S:
+            for r_lay, r_norm, r_ts in reversed(self._recent_typo_fixes):
+                if (now - r_ts) > _TYPO_RECENT_WINDOW_S:
+                    break
+                if key == (r_lay, r_norm):
+                    self._suppress_typo(r_lay, r_norm, "edited-retyped")
+                    return True
         return False
 
     def _update_key_state(self, ev: RawKeyEvent) -> None:
@@ -1317,6 +1336,7 @@ class AutoSwitchDaemon:
                         )
                         t_lay, t_norm = _typo_suppression_key(current_layout, typo.from_text)
                         self._pending_typo_undo = (t_lay, t_norm, now, 0, not bool(trailing_t))
+                        self._recent_typo_fixes.append((t_lay, t_norm, now))
                         self._record_post_word_trigger(trigger, now, typo.to_text, trailing=trailing_t)
                     else:
                         self._pending_typo_undo = None
@@ -1580,6 +1600,7 @@ class AutoSwitchDaemon:
         # Mouse button press clears buffer (pointer devices are never grabbed)
         if code in MOUSE_BUTTONS:
             if val == 1:
+                self._cursor_edited_at = time.monotonic()
                 self._clear_buffer(clear_history=True)
             return
 
@@ -1633,6 +1654,15 @@ class AutoSwitchDaemon:
                 )
                 return
             # Detect undo / word-delete immediately after a minor typo fix (Ctrl/Cmd/Alt+Backspace or Ctrl/Cmd+Z)
+            if val == 1 and (
+                (code == KEY_BACKSPACE and (self._held_mods & (CTRL_KEYS | META_KEYS | ALT_KEYS)))
+                or (
+                    code == KEY_Z
+                    and (self._held_mods & (CTRL_KEYS | META_KEYS))
+                    and not (self._held_mods & ALT_KEYS)
+                )
+            ):
+                self._cursor_edited_at = time.monotonic()
             if val == 1 and self._pending_typo_undo is not None:
                 t_lay, t_norm, t_ts, _, t_bs_active = self._pending_typo_undo
                 if (time.monotonic() - t_ts) <= _TYPO_UNDO_WINDOW_S and t_bs_active:
@@ -1681,6 +1711,8 @@ class AutoSwitchDaemon:
 
         # Navigation / control keys: forward and clear buffer
         if code in RESET_KEYS:
+            if code in _CURSOR_EDIT_KEYS:
+                self._cursor_edited_at = time.monotonic()
             self._forward(code, val)
             self._clear_buffer(clear_history=True)
             return
@@ -1729,6 +1761,8 @@ class AutoSwitchDaemon:
                 self._buf_poisoned = True
                 self._poison_bs_count += 2 if val == 2 else 1
                 self._last_bs_time = time.monotonic()
+                if self._poison_bs_count >= 2:
+                    self._cursor_edited_at = self._last_bs_time
             return
 
         # Printable character: forward and record in buffer (with live mid-word switch in pass-through)

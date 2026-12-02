@@ -578,6 +578,37 @@ def _compound_zipf(word: str, lang: str) -> float:
     return best
 
 
+_TARGET_COMPOUND_BLOCK_PARTS = frozenset({
+    "that", "this", "with", "from", "have", "were", "been", "they", "them",
+    "what", "when", "will", "ones", "than", "then", "into", "onto", "very",
+    "just", "some", "more", "most", "also", "only", "such", "does", "cant",
+})
+
+
+def _target_compound_zipf(word: str, lang: str) -> float:
+    """Strict two-word English compound scorer for OOV typo *targets* (e.g. 'tailscale',
+    'autoswitch', 'wireguard'). Requires len >= 8, both halves >= 4 chars, Zipf >= 4.2,
+    and excludes function-word halves so real/foreign words ('beseder', 'shtein', 'techina',
+    'antechambers') are never rewritten into bogus synthetic compounds."""
+    if lang != "en" or len(word) < 8:
+        return 0.0
+    best = 0.0
+    for i in range(4, len(word) - 3):
+        p1, p2 = word[:i], word[i:]
+        if p1 in _TARGET_COMPOUND_BLOCK_PARTS or p2 in _TARGET_COMPOUND_BLOCK_PARTS:
+            continue
+        z1 = float(wordfreq.zipf_frequency(p1, lang))
+        if z1 < 4.2:
+            continue
+        z2 = float(wordfreq.zipf_frequency(p2, lang))
+        if z2 < 4.2:
+            continue
+        score = min(z1, z2) - 0.3
+        if score > best:
+            best = score
+    return best
+
+
 def _is_camel_case(text: str) -> bool:
     """Skip programming identifiers like camelCase or getElementById."""
     if len(text) < 3 or text.islower() or text.isupper():
@@ -819,6 +850,8 @@ class LanguageDetector:
             required_margin = self.switch_margin
             if len(tgt_core) == 2:
                 required_margin += 0.65
+            if cur_score.zipf >= 1.2 and cand.zipf < 3.8 and cur_core == eval_current_text:
+                required_margin += 0.50
             if cur_score.zipf >= 2.4 and cur_core == eval_current_text:
                 required_margin += 0.75
             if cur_score.zipf >= 3.5 and cur_score.lm_score >= -3.25:
@@ -1225,6 +1258,7 @@ class LanguageDetector:
         layout: str,
         trigger_shift: bool = False,
         open_single_quote: bool = False,
+        _filename_stem: bool = False,
     ) -> Optional[TypoDecision]:
         """Minimal, high-precision single-char typo correction within the current layout:
         1) single-char repetition (e.g. 'thhe' -> 'the', 'helllo' -> 'hello', 'שלוום' -> 'שלום')
@@ -1362,7 +1396,7 @@ class LanguageDetector:
             ):
                 stem_keys = string_to_keystrokes(stem, layout)
                 if stem_keys:
-                    stem_fix = self.suggest_minor_typo(stem_keys, layout)
+                    stem_fix = self.suggest_minor_typo(stem_keys, layout, _filename_stem=True)
                     if stem_fix is not None and stem_fix.to_text != stem:
                         idx = word.find(core)
                         fixed_word = word[:idx] + stem_fix.to_text + "." + ext + word[idx + len(core) :]
@@ -1671,25 +1705,34 @@ class LanguageDetector:
             nonlocal cur_lm
             if not cands:
                 return None
+            # Track competitors down to (min_z - min_gap) before applying min_z so raising min_z
+            # (e.g. for attested short words like 'thnk') never hides a close runner-up ('thank').
+            comp_floor = min(min_z, max(2.5, min_z - min_gap))
             scored: List[Tuple[float, str]] = []
             for c in cands:
                 if has_apos and (c.startswith("'") or c.endswith("'")):
                     continue
                 z = _single_token_zipf(c, lang)
-                if z >= min_z:
+                if z >= comp_floor:
                     scored.append((z, c))
             # Only fall back to two-word compound scoring when no real dictionary word matches,
             # so bogus splits like "key+broad" never shadow real words like "keyboard".
-            if not scored and allow_compound and not has_apos and cur_z == 0.0:
+            has_real_winner = any(z >= min_z for z, _ in scored)
+            if not has_real_winner and allow_compound and not has_apos and cur_z == 0.0:
+                comp_scored: List[Tuple[float, str]] = []
                 for c in cands:
-                    if len(c) >= 6:
-                        cz = _compound_zipf(c, lang)
-                        if cz >= min_z and cz >= 3.5:
-                            scored.append((cz, c))
+                    if len(c) >= 8:
+                        cz = _target_compound_zipf(c, lang)
+                        if cz >= min_z and cz >= 3.9:
+                            comp_scored.append((cz, c))
+                if comp_scored:
+                    scored = comp_scored
             if not scored:
                 return None
             scored.sort(reverse=True)
             best_z, best = scored[0]
+            if best_z < min_z:
+                return None
             if len(scored) >= 2 and (best_z - scored[1][0]) < min_gap:
                 return None
             if cur_z > 0.0 and (best_z - cur_z) < min_z_over_cur:
@@ -1711,15 +1754,46 @@ class LanguageDetector:
             min_z_rs = 2.4
         elif len(low) == 7 and cur_z == 0.0 and not has_apos:
             min_z_rs = 2.95
+        elif _filename_stem and len(low) >= 6 and cur_z == 0.0 and not has_apos:
+            min_z_rs = 2.8
+        elif layout == "us" and cur_z == 0.0 and not has_apos and len(low) == 4:
+            min_z_rs = 5.0
+        elif layout == "us" and cur_z == 0.0 and not has_apos and len(low) == 5:
+            min_z_rs = 4.7
         else:
             min_z_rs = 3.5
         min_z_over_rs = 3.2 if len(low) == 3 else 2.6
         # Scale mean-log-prob delta inversely with word length for OOV/triple-letter typos so
         # long words like 'guaranteee' (len 10, Δlm=+0.11) aren't penalized for diluting a 1-char fix.
         if cur_z == 0.0 or (has_triple and cur_z <= 1.6):
-            min_dlm_rs = max(0.08, 0.70 / len(low))
+            if layout == "us" and cur_z == 0.0 and not has_apos and not has_triple and len(low) == 4:
+                min_dlm_rs = 1.00
+            elif layout == "us" and cur_z == 0.0 and not has_apos and not has_triple and len(low) == 5:
+                min_dlm_rs = 0.65
+            else:
+                min_dlm_rs = max(0.08, 0.70 / len(low))
         else:
             min_dlm_rs = 0.45
+        # Protect attested English words & transliterated names (e.g. 'elad', 'erel', 'acme',
+        # 'veer', 'untied', 'minuet', 'eben', 'fromm') from being overwritten by medium-frequency
+        # neighbors: for cur_z > 0 (non-triple, non-contraction), require top-tier target frequency
+        # & clear LM gain.
+        us_attested_short = (
+            layout == "us"
+            and cur_z > 0.0
+            and not has_apos
+            and not (has_triple and cur_z <= 1.6)
+            and len(low) <= 6
+        )
+        if layout == "us" and cur_z > 0.0 and not has_apos and not (has_triple and cur_z <= 1.6):
+            if len(low) <= 6:
+                min_z_rs = max(min_z_rs, 6.0)
+                min_z_over_rs = max(min_z_over_rs, 4.0)
+                min_dlm_rs = max(min_dlm_rs, 1.35)
+            else:
+                min_z_rs = max(min_z_rs, 4.7)
+                min_z_over_rs = max(min_z_over_rs, 3.5)
+                min_dlm_rs = max(min_dlm_rs, 0.50)
         if layout == "il" and not he_sofit_err:
             min_z_rs = max(min_z_rs, 3.7)
             min_dlm_rs = max(min_dlm_rs, 0.38 if cur_z == 0.0 else 0.50)
@@ -1736,6 +1810,18 @@ class LanguageDetector:
         )
         if picked is not None:
             kind = "repeat" if picked[0] in cands_rep else "swap"
+        elif us_attested_short and cands_rep:
+            # High-confidence English double-tap typos like 'hellp' -> 'help' (z:1.5->5.8,
+            # Δz=+4.2, Δlm=+0.90) while protecting real words/names ('fromm', 'somme', 'homme').
+            picked = _pick(
+                cands_rep,
+                min_z=5.5,
+                min_gap=1.0,
+                min_z_over_cur=4.0,
+                min_dlm=0.85,
+            )
+            if picked is not None:
+                kind = "repeat"
         elif layout == "il" and cur_z <= 1.5 and cands_rep:
             # High-frequency Hebrew non-trailing double-tap typos (e.g. 'ככבר' -> 'כבר',
             # 'לככל' -> 'לכל', 'צרייך' -> 'צריך', 'לההיות' -> 'להיות') often have modest
@@ -1768,19 +1854,33 @@ class LanguageDetector:
             if picked is not None:
                 kind = "swap"
         if picked is None and cands_omit:
+            min_z_over_omit = 2.8
             if len(low) >= 7 and cur_z == 0.0:
                 min_z_omit = 2.9
             elif len(low) == 4:
-                min_z_omit = 4.5
+                min_z_omit = 5.0 if layout == "us" else 4.5
             elif len(low) == 5:
-                min_z_omit = 3.8
+                min_z_omit = 4.8 if layout == "us" else 3.8
             else:
                 min_z_omit = 3.5
             if has_apos:
                 min_z_omit = max(min_z_omit, 4.4)
                 min_dlm_omit = 0.30
+            elif layout == "us" and cur_z == 0.0 and len(low) <= 5:
+                min_dlm_omit = 0.45 if len(low) == 4 else 0.40
             else:
                 min_dlm_omit = 0.45 if cur_z > 0.0 else 0.18
+            # Protect attested English words & names (e.g. 'itay', 'davi', 'cads', 'ailed',
+            # 'pend', 'sates', 'deigned') from speculative letter insertion.
+            if layout == "us" and cur_z > 0.0 and not has_apos:
+                if len(low) <= 5:
+                    min_z_omit = max(min_z_omit, 6.0)
+                    min_z_over_omit = max(min_z_over_omit, 3.9)
+                    min_dlm_omit = max(min_dlm_omit, 0.60)
+                else:
+                    min_z_omit = max(min_z_omit, 5.0)
+                    min_z_over_omit = max(min_z_over_omit, 3.5)
+                    min_dlm_omit = max(min_dlm_omit, 0.50)
             if layout == "il" and not he_sofit_err:
                 min_z_omit = max(min_z_omit, 4.6)
                 min_dlm_omit = max(min_dlm_omit, 0.45)
@@ -1788,7 +1888,7 @@ class LanguageDetector:
                 cands_omit,
                 min_z=min_z_omit,
                 min_gap=1.3,
-                min_z_over_cur=2.8,
+                min_z_over_cur=min_z_over_omit,
                 min_dlm=min_dlm_omit,
             )
             if picked is not None:
@@ -1852,7 +1952,7 @@ class LanguageDetector:
                 elif len(low) == 7:
                     min_z_ins = 2.95
                 elif len(low) == 5:
-                    min_z_ins = 4.6
+                    min_z_ins = 5.0
                 else:
                     min_z_ins = 3.8
                 min_dlm_ins = 0.28 if len(low) == 7 else max(0.10, 0.90 / len(low))
@@ -1865,7 +1965,7 @@ class LanguageDetector:
                     min_gap=1.3,
                     min_z_over_cur=3.0,
                     min_dlm=min_dlm_ins,
-                    allow_compound=not has_apos,
+                    allow_compound=False,
                 )
             if picked is not None:
                 kind = "insert"
@@ -1900,7 +2000,7 @@ class LanguageDetector:
                 min_gap=1.3,
                 min_z_over_cur=3.0,
                 min_dlm=max(0.10, 1.50 / len(low)),
-                allow_compound=True,
+                allow_compound=False,
             )
             if picked is not None:
                 kind = "insert"

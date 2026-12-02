@@ -1476,29 +1476,30 @@ class TestDaemonPassthrough(unittest.TestCase):
 
     def test_typo_undo_suppresses_recorrection_in_session(self) -> None:
         """If the user undoes a minor typo fix (Backspace >= 2 into the word, Ctrl+Backspace,
-        Ctrl+Z, or immediately re-typing the original word), never fight them by re-correcting it.
-        Backspacing 1 space for punctuation or backspacing inside the NEXT word must NOT suppress."""
-        # 1) Backspace into corrected word ('stuf ' -> 'stuff ' -> Backspace x6 -> 'stuf ') suppresses it
+        Ctrl+Z, or repositioning/clicking back to re-type the original word), never fight them
+        by re-correcting it. Backspacing 1 space for punctuation or backspacing inside the NEXT
+        word must NOT suppress."""
+        # 1) Backspace into corrected word ('swtich ' -> 'switch ' -> Backspace x7 -> 'swtich ') suppresses it
         desktop, daemon = self._make_daemon("us")
-        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("stuf", "us"), trailing_space=True))
-        self.assertEqual(desktop.text, "stuff ")
+        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("swtich", "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "switch ")
         bs_evs = []
-        for _ in range(6):
+        for _ in range(7):
             bs_evs.append(desktop.physical_event(KEY_BACKSPACE, 1))
             bs_evs.append(desktop.physical_event(KEY_BACKSPACE, 0))
         daemon.process_events(bs_evs)
         self.assertEqual(desktop.text, "")
-        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("stuf", "us"), trailing_space=True))
-        self.assertEqual(desktop.text, "stuf ")
-        # Later in the session (after other words), 'stuf' remains suppressed
+        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("swtich", "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "swtich ")
+        # Later in the session (after other words), 'swtich' remains suppressed
         daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("and", "us"), trailing_space=True))
-        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("stuf", "us"), trailing_space=True))
-        self.assertEqual(desktop.text, "stuf and stuf ")
+        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("swtich", "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "swtich and swtich ")
 
         # 2) Ctrl+Z immediately after typo fix suppresses it
         desktop2, daemon2 = self._make_daemon("us")
-        daemon2.process_events(_tap_keystrokes(desktop2, string_to_keystrokes("mayb", "us"), trailing_space=True))
-        self.assertEqual(desktop2.text, "maybe ")
+        daemon2.process_events(_tap_keystrokes(desktop2, string_to_keystrokes("hellp", "us"), trailing_space=True))
+        self.assertEqual(desktop2.text, "help ")
         daemon2.process_events([
             desktop2.physical_event(KEY_LEFTCTRL, 1),
             desktop2.physical_event(KEY_Z, 1),
@@ -1506,20 +1507,33 @@ class TestDaemonPassthrough(unittest.TestCase):
             desktop2.physical_event(KEY_LEFTCTRL, 0),
         ])
         desktop2.text = ""
-        daemon2.process_events(_tap_keystrokes(desktop2, string_to_keystrokes("mayb", "us"), trailing_space=True))
-        self.assertEqual(desktop2.text, "mayb ")
+        daemon2.process_events(_tap_keystrokes(desktop2, string_to_keystrokes("hellp", "us"), trailing_space=True))
+        self.assertEqual(desktop2.text, "hellp ")
 
         # 3) Immediate re-type without Backspace (e.g., mouse-selected & overwritten) suppresses it
         desktop3, daemon3 = self._make_daemon("us")
-        daemon3.process_events(_tap_keystrokes(desktop3, string_to_keystrokes("stuf", "us"), trailing_space=True))
-        self.assertEqual(desktop3.text, "stuff ")
+        daemon3.process_events(_tap_keystrokes(desktop3, string_to_keystrokes("swtich", "us"), trailing_space=True))
+        self.assertEqual(desktop3.text, "switch ")
         daemon3.process_events([
             desktop3.physical_event(BTN_LEFT, 1),
             desktop3.physical_event(BTN_LEFT, 0),
         ])
         desktop3.text = ""
-        daemon3.process_events(_tap_keystrokes(desktop3, string_to_keystrokes("stuf", "us"), trailing_space=True))
-        self.assertEqual(desktop3.text, "stuf ")
+        daemon3.process_events(_tap_keystrokes(desktop3, string_to_keystrokes("swtich", "us"), trailing_space=True))
+        self.assertEqual(desktop3.text, "swtich ")
+
+        # 3b) Clicking back AFTER typing other words still suppresses the recently fixed word
+        desktop3b, daemon3b = self._make_daemon("us")
+        daemon3b.process_events(_tap_keystrokes(desktop3b, string_to_keystrokes("swtich", "us"), trailing_space=True))
+        daemon3b.process_events(_tap_keystrokes(desktop3b, string_to_keystrokes("hello", "us"), trailing_space=True))
+        self.assertEqual(desktop3b.text, "switch hello ")
+        daemon3b.process_events([
+            desktop3b.physical_event(BTN_LEFT, 1),
+            desktop3b.physical_event(BTN_LEFT, 0),
+        ])
+        desktop3b.text = ""
+        daemon3b.process_events(_tap_keystrokes(desktop3b, string_to_keystrokes("swtich", "us"), trailing_space=True))
+        self.assertEqual(desktop3b.text, "swtich ")
 
         # 4) Backspacing inside the NEXT word must NOT suppress the previous fixed word
         desktop4, daemon4 = self._make_daemon("us")
@@ -1546,6 +1560,12 @@ class TestDaemonPassthrough(unittest.TestCase):
         evs5 += _tap_keystrokes(desktop5, string_to_keystrokes("teh", "us"), trailing_space=True)
         daemon5.process_events(evs5)
         self.assertEqual(desktop5.text, "the, the ")
+
+        # 6) Transliterated Hebrew names in English ('elad:', 'itay', 'liad') are never altered
+        desktop6, daemon6 = self._make_daemon("us")
+        for w in ("elad:", "itay", "liad", "beseder"):
+            daemon6.process_events(_tap_keystrokes(desktop6, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(desktop6.text, "elad: itay liad beseder ")
 
 
 if __name__ == "__main__":

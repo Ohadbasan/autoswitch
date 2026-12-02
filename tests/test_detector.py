@@ -128,6 +128,7 @@ class TestDetector(unittest.TestCase):
             "px", "ms", "kb", "mb", "gb", "gg", "ez", "op",
             # Code, CLI, URLs, numbers, camelCase, gibberish
             "csv", "env",
+            "elad", "elad:", "itay", "erel", "liad", "ginat", "ruti",
             "myVar", "getElementById", "snake_case", "user@host.com",
             "-rf", "--help", "src/main.py", "file.py", "v2", "mp4", "utf8",
             "HTTP", "JSON", "README", "asdfgh", "qwerty", "foo", "bar",
@@ -502,6 +503,12 @@ class TestDetector(unittest.TestCase):
             ("amd", "us"), ("fadt", "us"), ("thinkg", "us"), ("thnk", "us"),
             ("p[x", "us"), ("dp[idx", "us"), ("map[key", "us"), ("arr[i]", "us"),
             ("foo;bar", "us"), ("out;put", "us"), ("[polymarket", "us"),
+            # Transliterated Hebrew names / Heblish / international names & real English words
+            ("elad", "us"), ("elad:", "us"), ("Elad:", "us"), ("itay", "us"), ("Itay", "us"),
+            ("erel", "us"), ("liad", "us"), ("ginat", "us"), ("ruti", "us"),
+            ("beseder", "us"), ("shtein", "us"), ("techina", "us"),
+            ("davi", "us"), ("amil", "us"), ("eben", "us"), ("leda", "us"), ("noe", "us"),
+            ("acme", "us"), ("veer", "us"), ("untied", "us"), ("minuet", "us"), ("fromm", "us"),
             ("פופ", "il"), ("ראפ", "il"), ("טיפ", "il"), ("ליפ", "il"),
             ("וואלה", "il"), ("אורי", "il"), ("לשום", "il"),
             # Real Hebrew inflections / slang / proclitics must NEVER be overcorrected
