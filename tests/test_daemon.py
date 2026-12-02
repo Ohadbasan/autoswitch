@@ -827,6 +827,43 @@ class TestDaemonPassthrough(unittest.TestCase):
         )
         self.assertEqual(desktop._uinput_held, set())
 
+    def test_ctrl_a_in_hebrew_sends_latin_and_restores_hebrew(self) -> None:
+        """Pressing Ctrl+A while editing Hebrew must deliver Ctrl+a in 'us' so apps handle it,
+        then restore 'il' once Ctrl is released so immediate Hebrew editing (e.g. typing 'ני')
+        stays in Hebrew instead of producing English."""
+        desktop, daemon = self._make_daemon("il")
+        evs = [
+            desktop.physical_event(KEY_LEFTCTRL, 1),
+            desktop.physical_event(KEY_A, 1),
+            desktop.physical_event(KEY_A, 0),
+            desktop.physical_event(KEY_LEFTCTRL, 0),
+        ]
+        daemon.process_events(evs)
+        self.assertEqual(
+            desktop.shortcuts_seen,
+            [(frozenset({KEY_LEFTCTRL}), False, "a", "us")],
+        )
+        self.assertEqual(desktop.layout, "il")
+        self.assertEqual(desktop._uinput_held, set())
+        # Immediately typing 2-char Hebrew ('ני') must stay in Hebrew!
+        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("ני", "il"), trailing_space=False))
+        self.assertEqual(desktop.text, "ני")
+        self.assertEqual(desktop.layout, "il")
+
+        # Holding Ctrl for Ctrl+A followed by Ctrl+X (chord prefix) must NOT restore Hebrew
+        desktop2, daemon2 = self._make_daemon("il")
+        evs2 = [
+            desktop2.physical_event(KEY_LEFTCTRL, 1),
+            desktop2.physical_event(KEY_A, 1),
+            desktop2.physical_event(KEY_A, 0),
+            desktop2.physical_event(KEY_X, 1),
+            desktop2.physical_event(KEY_X, 0),
+            desktop2.physical_event(KEY_LEFTCTRL, 0),
+        ]
+        daemon2.process_events(evs2)
+        self.assertEqual(desktop2.layout, "us")
+        self.assertEqual(desktop2._uinput_held, set())
+
     def test_non_letter_and_super_and_altgr_shortcuts_do_not_switch(self) -> None:
         """Super+x, Ctrl+Left, Ctrl+Backspace, Ctrl+0, AltGr+4 must stay in Hebrew."""
         desktop, daemon = self._make_daemon("il")
@@ -1206,6 +1243,24 @@ class TestDaemonPassthrough(unittest.TestCase):
             "let's see how well it's doing 'say dont' ",
         )
         self.assertEqual(desktop3f.layout, "us")
+
+        # 3g) Leading adj-key insertion ('sexpected.', 'tfast'), pure 2-omit ('sentec:'),
+        #     spaced contractions ('can t'), high-conf space-shift ('didn ot'), 5-char 'theis',
+        #     and Hebrew non-sofit swap ('אינ' -> 'אני')
+        desktop3g, daemon3g = self._make_daemon("us")
+        for w in "scroll as sexpected. didn ot correct this sentec: in theis message i can t type as tfast".split():
+            daemon3g.process_events(_tap_keystrokes(desktop3g, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(
+            desktop3g.text,
+            "scroll as expected. did not correct this sentence: in this message i can't type as fast ",
+        )
+        self.assertEqual(desktop3g.layout, "us")
+
+        desktop3h, daemon3h = self._make_daemon("il")
+        for w in "אינ אוכל בשעות קבועות".split():
+            daemon3h.process_events(_tap_keystrokes(desktop3h, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(desktop3h.text, "אני אוכל בשעות קבועות ")
+        self.assertEqual(desktop3h.layout, "il")
 
         # 4) Alt+Enter fixes 'senstence:' cleanly and preserves Alt+Enter shortcut with zero stuck keys
         desktop4, daemon4 = self._make_daemon("us")

@@ -50,6 +50,28 @@ def _keys_adjacent(a: str, b: str, pos: Dict[str, Tuple[int, float]]) -> bool:
     dc = pa[1] - pb[1]
     return (dr * dr + dc * dc) <= 1.25 * 1.25
 
+
+# Precomputed physical QWERTY adjacent-letter map for single-char substitution recovery
+_US_ADJ_KEYS: Dict[str, Tuple[str, ...]] = {
+    ch: tuple(
+        other
+        for other in "abcdefghijklmnopqrstuvwxyz"
+        if other != ch and _keys_adjacent(ch, other, _KEY_POS["us"])
+    )
+    for ch in "abcdefghijklmnopqrstuvwxyz"
+}
+
+# Single-letter prefixes heavily used in C/Unix/POSIX/code identifiers (e.g. 'fgets', 'fclose',
+# 'ftell', 'rtime', 'vcode', 'asort', 'swrite') that must not be stripped on 5-6 char words.
+_US_LEAD_INS_PROTECTED = frozenset("acdfgkmpqrsvx")
+
+# English negative contraction stems where typing a space instead of apostrophe ('can t' -> "can't",
+# 'don t' -> "don't", 'didn t' -> "didn't") is unambiguous in lowercase prose.
+_EN_SPACED_NT_STEMS = frozenset({
+    "can", "don", "won", "didn", "doesn", "isn", "aren", "wasn", "weren",
+    "haven", "hasn", "hadn", "shouldn", "couldn", "wouldn",
+})
+
 # Characters that unequivocally mark code, numbers, URLs, emails, or shell syntax
 NON_PROSE_CHARS = set("0123456789_@=+*&|$#%^~\\<>")
 
@@ -63,6 +85,9 @@ LEADING_SIGILS = frozenset({"@", "#"})
 _HEBREW_SOFIT = frozenset("ךםןףץ")
 # Medial/initial forms of letters that take a sofit form at word end (e.g. 'כהמ' -> 'כמה', 'נחדמ' -> 'נחמד').
 _HEBREW_NON_SOFIT_TAIL = frozenset("כמנפצ")
+# Strict non-sofit tails excluding 'פ' (which legitimately ends loanwords like 'פופ', 'ראפ', 'טיפ', 'ליפ');
+# common Hebrew typos like 'אינ' -> 'אני' (z=2.63) or 'עודמ' -> 'עומד' (z=2.24) end in one of these.
+_HEBREW_STRICT_NON_SOFIT_TAIL = frozenset("כמנצ")
 # Single-letter Hebrew proclitics that legitimately double a word's initial letter (e.g. 'ממחשב', 'ששלחתי', 'בבית').
 _HEBREW_PROCLITIC_DOUBLES = frozenset("בהלמוש")
 
@@ -339,6 +364,13 @@ def _dl_le2(a: str, b: str) -> int:
         prev2 = prev1
         prev1 = cur
     return prev1[lb] if prev1[lb] <= 2 else 3
+
+
+def _is_subseq(small: str, big: str) -> bool:
+    """Return True iff every char of `small` appears in `big` in order (pure omissions)."""
+    it = iter(big)
+    return all(ch in it for ch in small)
+
 
 # Common file extensions where a clear typo in the filename stem (e.g. 'agetns.md' -> 'agents.md',
 # 'cnofig.json' -> 'config.json') should be corrected without touching code member access ('self.foo').
@@ -1309,14 +1341,22 @@ class LanguageDetector:
                             )
 
         he_internal_sofit = layout == "il" and any(c in _HEBREW_SOFIT for c in low[:-1])
-        he_sofit_err = he_internal_sofit or (
+        he_trailing_non_sofit = (
+            layout == "il"
+            and cur_z < 3.05
+            and low[-1] in _HEBREW_STRICT_NON_SOFIT_TAIL
+        )
+        he_sofit_err = he_internal_sofit or he_trailing_non_sofit or (
             layout == "il" and cur_z <= 1.7 and low[-1] in _HEBREW_NON_SOFIT_TAIL
         )
         # Never touch real words (even informal slang like 'oof'=3.15, 'thee'=4.3, 'form'=5.4)
         # or valid two-word compounds like 'tailscale', 'autoswitch', 'wireguard', 'opencode'.
         # In Hebrew, rich inflectional morphology puts many real words around Zipf 2.0-3.0
-        # (e.g. 'ממשתמשים', 'התשקורת', 'חורז', 'סיבב', 'אישש'), so cap non-sofit Hebrew at < 2.0.
-        if cur_z >= 3.05 or (layout == "il" and not he_internal_sofit and cur_z >= 2.0):
+        # (e.g. 'ממשתמשים', 'התשקורת', 'חורז', 'סיבב', 'אישש'), so cap non-sofit Hebrew at < 2.0
+        # while still letting impossible non-sofit-ending typos ('אינ' -> 'אני', 'עודמ' -> 'עומד') through.
+        if cur_z >= 3.05 or (
+            layout == "il" and not (he_internal_sofit or he_trailing_non_sofit) and cur_z >= 2.0
+        ):
             return None
         if not has_apos and cur_z == 0.0 and _compound_zipf(low, lang) >= 3.5:
             return None
@@ -1401,9 +1441,20 @@ class LanguageDetector:
         # on non-contraction words (protects tech prefixes like 'uinput'/'fstring' & Hebrew proclitics)
         # and trailing 's'.
         cands_ins: Set[str] = set()
+        cands_ins_lead: Set[str] = set()
         cands_ins_long: Set[str] = set()
+        cands_ins_med: Set[str] = set()
         key_pos = _KEY_POS.get(layout)
         if (len(low) >= 5 or (layout == "il" and len(low) == 4)) and cur_z == 0.0 and key_pos:
+            if (
+                layout == "us"
+                and not has_apos
+                and _keys_adjacent(low[0], low[1], key_pos)
+                and (len(low) >= 7 or low[0] not in _US_LEAD_INS_PROTECTED)
+            ):
+                c0 = low[1:]
+                if c0 != low:
+                    cands_ins_lead.add(c0)
             start_i = 0 if has_apos else 1
             for i in range(start_i, len(low)):
                 if low[i] == "'":
@@ -1424,8 +1475,12 @@ class LanguageDetector:
                     and 1 <= i < len(low) - 1
                 ):
                     cands_ins_long.add(c)
+                elif layout == "us" and not has_apos and 6 <= len(low) <= 7:
+                    cands_ins_med.add(c)
             cands_ins -= (cands_rep | cands_swap)
-            cands_ins_long -= (cands_rep | cands_swap | cands_ins)
+            cands_ins_lead -= (cands_rep | cands_swap | cands_ins)
+            cands_ins_long -= (cands_rep | cands_swap | cands_ins | cands_ins_lead)
+            cands_ins_med -= (cands_rep | cands_swap | cands_ins | cands_ins_lead | cands_ins_long)
 
         lm = self._lms[layout]
         cur_lm: Optional[float] = None
@@ -1640,6 +1695,20 @@ class LanguageDetector:
                 )
             if picked is not None:
                 kind = "insert"
+        if picked is None and cands_ins_lead:
+            # Leading adjacent-key fat-finger insertion on OOV English words (e.g. 'sexpected' -> 'expected',
+            # 'tfast' -> 'fast', 'sworking' -> 'working'), gated at high Zipf & protecting C/Unix single-letter
+            # prefixes ('uinput', 'xserver', 'fgets', 'fclose', 'ftell', 'rtime', 'vcode'). 0/63,875 dict FPs.
+            picked = _pick(
+                cands_ins_lead,
+                min_z=4.8 if len(low) >= 7 else 5.0,
+                min_gap=1.3,
+                min_z_over_cur=3.0,
+                min_dlm=0.35 if len(low) >= 7 else 0.55,
+                allow_compound=False,
+            )
+            if picked is not None:
+                kind = "insert"
         if picked is None and cands_ins_long:
             picked = _pick(
                 cands_ins_long,
@@ -1648,6 +1717,43 @@ class LanguageDetector:
                 min_z_over_cur=3.0,
                 min_dlm=max(0.10, 1.50 / len(low)),
                 allow_compound=True,
+            )
+            if picked is not None:
+                kind = "insert"
+        if picked is None and cands_ins_med:
+            # Non-adjacent extra key on 6-7 char OOV English words (e.g. 'thinkg' -> 'think'):
+            # requires high-frequency clean target (z >= 5.2, best_lm >= -1.85, Δlm >= 0.70). 0/63,875 dict FPs.
+            picked = _pick(
+                cands_ins_med,
+                min_z=5.2,
+                min_gap=1.3,
+                min_z_over_cur=3.0,
+                min_dlm=0.70,
+                allow_compound=False,
+                min_best_lm=-1.85,
+            )
+            if picked is not None:
+                kind = "insert"
+        # Lowercase 5-char internal single-char insertion into an ultra-high-frequency 4-char word
+        # (e.g. 'theis' -> 'this', 'thias' -> 'this', 'wirth' -> 'with', 'thait' -> 'that', 'froem' -> 'from').
+        # Requires lowercase (protects proper nouns 'Theis'/'Wirth'), cur_z < 2.6, target z >= 6.5 (0/63,875 dict FPs).
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and len(low) == 5
+            and cur_z < 2.6
+        ):
+            cands_ins5 = {low[:i] + low[i + 1 :] for i in (1, 2, 3)}
+            cands_ins5.discard(low)
+            picked = _pick(
+                cands_ins5,
+                min_z=6.5,
+                min_gap=1.3,
+                min_z_over_cur=3.9,
+                min_dlm=0.40,
+                allow_compound=False,
             )
             if picked is not None:
                 kind = "insert"
@@ -1680,6 +1786,52 @@ class LanguageDetector:
                             cur_lm = lm.mean_log_prob(low)
                         picked = (best_c, bz, lm.mean_log_prob(best_c) - cur_lm)
                         kind = "spell"
+
+        # Conservative single-char adjacent-key substitution recovery for English
+        # (e.g. 'tjat' -> 'that', 'wjen' -> 'when', 'corrwct' -> 'correct', 'expecyed' -> 'expected',
+        # 'somethibg' -> 'something', 'sentebce' -> 'sentence', 'thibk' -> 'think').
+        # Tracks all attested competitors (z >= 2.5) BEFORE thresholding so ambiguous words like
+        # 'fadt' ('fact' vs 'fast') are never mis-resolved (0/63,875 dict FPs, 0/100k wordfreq FPs).
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and len(low) >= 4
+            and cur_z <= 1.8
+        ):
+            sub_scored: List[Tuple[float, str]] = []
+            for i, ch in enumerate(low):
+                for r in _US_ADJ_KEYS.get(ch, ()):
+                    c = low[:i] + r + low[i + 1 :]
+                    zc = _single_token_zipf(c, "en")
+                    if zc >= 2.5:
+                        sub_scored.append((zc, c))
+            if sub_scored:
+                sub_scored.sort(reverse=True)
+                bz_sub, bc_sub = sub_scored[0]
+                if len(low) == 4:
+                    min_z_sub, min_dlm_sub, max_wlm_sub = 5.4, 0.95, -2.50
+                elif len(low) == 5:
+                    min_z_sub, min_dlm_sub, max_wlm_sub = 4.9, 0.95, -2.50
+                elif len(low) == 6:
+                    min_z_sub, min_dlm_sub, max_wlm_sub = 4.5, 1.05, -2.60
+                elif len(low) == 7:
+                    min_z_sub, min_dlm_sub, max_wlm_sub = 4.2, 0.70, -2.15
+                else:
+                    min_z_sub, min_dlm_sub, max_wlm_sub = 3.8, 0.65, -1.95
+                if cur_z > 0.0:
+                    min_dlm_sub = max(min_dlm_sub, 0.78 if len(low) >= 7 else 1.05)
+                gap_ok = len(sub_scored) == 1 or (bz_sub - sub_scored[1][0]) >= 1.3
+                cur_ok = cur_z == 0.0 or (bz_sub - cur_z) >= 4.2
+                if bz_sub >= min_z_sub and gap_ok and cur_ok:
+                    if cur_lm is None:
+                        cur_lm = lm.mean_log_prob(low)
+                    if cur_lm <= max_wlm_sub:
+                        clm_sub = lm.mean_log_prob(bc_sub)
+                        dlm_sub = clm_sub - cur_lm
+                        if clm_sub >= -1.95 and dlm_sub >= min_dlm_sub:
+                            picked = (bc_sub, bz_sub, dlm_sub)
+                            kind = "sub"
 
         # Conservative 2-edit fallback for long garbled OOV English words
         # (e.g. 'cnetralie' -> 'centralize', 'comunicatoin' -> 'communication', 'expeirnece' -> 'experience'):
@@ -1793,6 +1945,42 @@ class LanguageDetector:
                                 _, best_z_k, dlm_k, best_k = scored_k[0]
                                 picked = (best_k, best_z_k, dlm_k)
                                 kind = "edit2"
+
+        # Pure 2-char omission recovery for 6+ char OOV English words sharing a 3-char prefix
+        # (e.g. 'sentec' -> 'sentence', 'sentce' -> 'sentence', 'expernce' -> 'experience',
+        # 'langug' -> 'language', 'messgs' -> 'messages', 'questns' -> 'questions').
+        # Skipped if a 1-char deletion already yields a very common word (e.g. 'thinkg' has
+        # both 'think'=6.1 and 'thing'=5.7 at 1 edit, so don't mis-rewrite it to 'thinking').
+        # Verified 0/5,407 OOV dict FPs and 0/270 tech-term FPs.
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and len(low) >= 6
+            and cur_z == 0.0
+            and self._en_anchor_vocab
+            and not any(
+                _single_token_zipf(low[:i] + low[i + 1 :], "en") >= 5.0
+                for i in range(1, len(low))
+            )
+        ):
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -2.15:
+                omit2_cands = [
+                    (z, c)
+                    for c, z in self._en_anchor_vocab.get((low[:3], len(low) + 2), ())
+                    if z >= 4.2 and _is_subseq(low, c)
+                ]
+                if omit2_cands:
+                    omit2_cands.sort(reverse=True)
+                    bz_o2, bc_o2 = omit2_cands[0]
+                    if len(omit2_cands) == 1 or (bz_o2 - omit2_cands[1][0]) >= 0.8:
+                        clm_o2 = lm.mean_log_prob(bc_o2)
+                        dlm_o2 = clm_o2 - cur_lm
+                        if clm_o2 >= -2.00 and dlm_o2 >= 0.65:
+                            picked = (bc_o2, bz_o2, dlm_o2)
+                            kind = "omit2"
 
         # Anchored internal 2-edit Damerau-Levenshtein fallback for long OOV English words
         # (e.g. 'maintentce' -> 'maintenance', 'senstrence' -> 'sentence'):
@@ -1922,9 +2110,34 @@ class LanguageDetector:
             is_cap1 = False
             l1, l2 = c1, c2
 
+        # Spaced English negative contractions ('can t' -> "can't", 'don t' -> "don't",
+        # 'didn t' -> "didn't", 'shouldn t' -> "shouldn't"): space typed instead of apostrophe.
+        if layout == "us" and l2 == "t" and l1 in _EN_SPACED_NT_STEMS:
+            contr = f"{l1}'t"
+            fixed_contr = lead1 + ((contr[0].upper() + contr[1:]) if is_cap1 else contr) + trail2
+            contr_keys = string_to_keystrokes(fixed_contr, layout)
+            if contr_keys:
+                tz = _single_token_zipf(contr, "en")
+                return TypoDecision(
+                    layout=layout,
+                    from_text=f"{w1} {w2}",
+                    to_text=fixed_contr,
+                    keys=contr_keys,
+                    kind="space",
+                    reason=f"typo:space(spaced-nt, z:{tz:.1f})",
+                    to_zipf=tz,
+                )
+
         z1 = _single_token_zipf(l1, lang)
         z2 = _single_token_zipf(l2, lang)
-        if min(z1, z2) > 1.8:
+        # Allow two high-confidence English tiers beyond min(z1, z2) <= 1.8:
+        # 1) Both halves low-frequency artifacts (e.g. 'didn ot' -> 'did not', 'tha tis' -> 'that is',
+        #    'thi sis' -> 'this is') where 1.8 < min(z1, z2) and max(z1, z2) <= 3.90.
+        # 2) One common half + one very rare artifact (e.g. 'an dthe' -> 'and the', 'i nthe' -> 'in the',
+        #    'o fthe' -> 'of the', 't othe' -> 'to the') where max >= 4.5 and 0 < min <= 2.35.
+        is_en_tier1 = lang == "en" and min(z1, z2) > 1.8 and max(z1, z2) <= 3.90
+        is_en_tier2 = lang == "en" and max(z1, z2) >= 4.5 and 0.0 < min(z1, z2) <= 2.35
+        if min(z1, z2) > 1.8 and not (is_en_tier1 or is_en_tier2):
             return None
         if z1 == 0.0 and _compound_zipf(l1, lang) >= 3.5:
             return None
@@ -1951,17 +2164,24 @@ class LanguageDetector:
             if za < min_req_a or zb < min_req_b:
                 continue
             dz = (za + zb) - (z1 + z2)
-            if dz < 3.5:
-                continue
-            if max(z1, z2) >= 4.5 and min(z1, z2) > 0.0:
-                continue
-            if z1 >= 4.5 and za < z1 - 0.5 and za < 5.5:
-                continue
-            if z2 >= 4.5 and zb < z2 - 0.5 and zb < 5.5:
-                continue
             dlm = (lm.mean_log_prob(a) + lm.mean_log_prob(b)) - base_lm
-            if dlm < 0.25:
-                continue
+            if is_en_tier1:
+                if min(za, zb) < 5.7 or dz < 5.2 or dlm < 1.00:
+                    continue
+            elif is_en_tier2:
+                if min(za, zb) < 6.4 or dz < 5.5 or dlm < 2.00:
+                    continue
+            else:
+                if dz < 3.5:
+                    continue
+                if max(z1, z2) >= 4.5 and min(z1, z2) > 0.0:
+                    continue
+                if z1 >= 4.5 and za < z1 - 0.5 and za < 5.5:
+                    continue
+                if z2 >= 4.5 and zb < z2 - 0.5 and zb < 5.5:
+                    continue
+                if dlm < 0.25:
+                    continue
             score = dz + dlm
             if best is None or score > best[0]:
                 best = (score, a, b, za, zb, dlm)

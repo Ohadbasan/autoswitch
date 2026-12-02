@@ -28,7 +28,9 @@ from .keycodes import (
     KEY_A,
     KEY_APOSTROPHE,
     KEY_BACKSPACE,
+    KEY_C,
     KEY_COMMA,
+    KEY_E,
     KEY_F,
     KEY_L,
     KEY_LEFTCTRL,
@@ -40,6 +42,8 @@ from .keycodes import (
     KEY_RIGHTSHIFT,
     KEY_SCROLLLOCK,
     KEY_SPACE,
+    KEY_V,
+    KEY_Y,
     KEY_Z,
     META_KEYS,
     MOUSE_BUTTONS,
@@ -72,6 +76,12 @@ def _typo_suppression_key(layout: str, text: str) -> Tuple[str, str]:
     return (layout, (core or text).lower())
 # Hebrew final-form letters (sofit) that never start a Hebrew word
 _HEBREW_SOFIT = frozenset("ךםןףץ")
+
+# Pure in-field Ctrl-only editing/clipboard shortcuts (without Shift/Alt/Meta) that never take
+# a following unmodified Latin chord key. When pressed while in a non-Latin layout (e.g. Hebrew),
+# autoswitch switches to 'us' so the shortcut works, then restores the original layout once Ctrl
+# is released so continuing to edit Hebrew (e.g. Ctrl+A to fix a typo) stays in Hebrew.
+_RESTORE_LAYOUT_SHORTCUT_KEYS = frozenset({KEY_A, KEY_E, KEY_C, KEY_V, KEY_Z, KEY_Y})
 
 # Keyboard-only toggle hotkey mappings
 _DOUBLE_TAP_HOTKEY_CODE = {
@@ -166,6 +176,7 @@ class AutoSwitchDaemon:
         self._single_space_at: float = 0.0
         self._post_punct_at: float = 0.0
         self._extra_space_at: float = 0.0
+        self._shortcut_restore_layout: Optional[str] = None
         # Session-level undo suppression: if the user undoes/edits a minor typo fix
         # (Backspace >= 2 into the fixed word, Ctrl+Backspace, Ctrl+Z, or immediately re-typing
         # the exact original word), never fight the user by re-correcting that word again.
@@ -568,7 +579,15 @@ class AutoSwitchDaemon:
             return
 
         current_layout = self.layout_mgr.get_current_layout()
+        is_restorable_edit_shortcut = (
+            code in _RESTORE_LAYOUT_SHORTCUT_KEYS
+            and not self._held_shift
+            and bool(self._held_mods)
+            and self._held_mods.issubset(CTRL_KEYS)
+        )
         if not current_layout or current_layout == "us":
+            if self._shortcut_restore_layout is not None and not is_restorable_edit_shortcut:
+                self._shortcut_restore_layout = None
             return
         sources = self.layout_mgr.get_sources()
         if "us" not in sources or "us" not in self.config.layouts:
@@ -593,6 +612,7 @@ class AutoSwitchDaemon:
             time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
 
         if switched:
+            self._shortcut_restore_layout = current_layout if is_restorable_edit_shortcut else None
             self._switch_count += 1
             key_label = render_keystrokes([KeyStroke(code, False)], "us") or str(code)
             log.info("Shortcut switch [%s -> us]: shortcut+%r", current_layout, key_label)
@@ -606,6 +626,40 @@ class AutoSwitchDaemon:
                     "reason": "shortcut",
                 }
             )
+
+    def _restore_layout_after_shortcut(self, target_layout: str) -> None:
+        """Restore the pre-shortcut layout (e.g. Hebrew) after a pure in-field Ctrl editing
+        shortcut (Ctrl+A/E/C/V/Z/Y) completes and Ctrl is released."""
+        if (
+            not self._passthrough
+            or not self.enabled
+            or self.vkbd is None
+            or not target_layout
+        ):
+            return
+        current_layout = self.layout_mgr.get_current_layout()
+        if not current_layout or current_layout == target_layout:
+            return
+        sources = self.layout_mgr.get_sources()
+        if target_layout not in sources or target_layout not in self.config.layouts:
+            return
+        released = self.vkbd.release_all_held() if hasattr(self.vkbd, "release_all_held") else []
+        held_shifts = [c for c in released if c in SHIFT_KEYS]
+        settle_s = max(0.0, min(self.config.pre_delete_settle_ms, 8.0) / 1000.0)
+        if settle_s > 0:
+            time.sleep(settle_s)
+        switched = self.layout_mgr.switch_to(
+            target_layout,
+            self.vkbd.send_switch_layout,
+            timeout_ms=self.config.switch_timeout_ms,
+            settle_ms=self.config.switch_settle_ms,
+        )
+        for sc in held_shifts:
+            self.vkbd.press(sc)
+        if held_shifts:
+            time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
+        if switched:
+            log.info("Shortcut restore [us -> %s]", target_layout)
 
     # --- Passive mode helpers (macOS / Windows / non-passthrough tests) ---
     def _consume_rollover_event(
@@ -1419,6 +1473,7 @@ class AutoSwitchDaemon:
         if self._owns_vkbd:
             self.config.save()
         self._clear_buffer(clear_history=True)
+        self._shortcut_restore_layout = None
         state = "Active" if self.enabled else "Paused"
         log.info("Auto-switching %s (%s)", state.upper(), source)
         self._notify(state)
@@ -1511,6 +1566,10 @@ class AutoSwitchDaemon:
         if code in NON_SHIFT_MODIFIERS:
             self._forward(code, val)
             self._track_double_tap_hotkey(code, val)
+            if val == 0 and not self._held_mods and self._shortcut_restore_layout is not None:
+                restore_to = self._shortcut_restore_layout
+                self._shortcut_restore_layout = None
+                self._restore_layout_after_shortcut(restore_to)
             return
 
         if val == 1:
