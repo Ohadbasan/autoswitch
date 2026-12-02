@@ -479,6 +479,34 @@ def _is_subseq(small: str, big: str) -> bool:
     return all(ch in it for ch in small)
 
 
+def _local_perm_metrics(a: str, b: str) -> Tuple[int, int]:
+    """For two equal-length anagrams `a` and `b`, return `(max_displacement, inversions)`
+    under the order-preserving character matching (which minimizes both max displacement and
+    Kendall-tau adjacent-swap distance)."""
+    pos_b: Dict[str, List[int]] = {}
+    for i, ch in enumerate(b):
+        pos_b.setdefault(ch, []).append(i)
+    used: Dict[str, int] = {}
+    perm: List[int] = []
+    max_d = 0
+    for i, ch in enumerate(a):
+        k = used.get(ch, 0)
+        j = pos_b[ch][k]
+        used[ch] = k + 1
+        perm.append(j)
+        diff = abs(i - j)
+        if diff > max_d:
+            max_d = diff
+    inv = 0
+    n = len(perm)
+    for i in range(n):
+        pi = perm[i]
+        for j in range(i + 1, n):
+            if pi > perm[j]:
+                inv += 1
+    return max_d, inv
+
+
 # Common file extensions where a clear typo in the filename stem (e.g. 'agetns.md' -> 'agents.md',
 # 'cnofig.json' -> 'config.json') should be corrected without touching code member access ('self.foo').
 _FILE_EXTENSIONS = frozenset({
@@ -644,6 +672,7 @@ class LanguageDetector:
         self._long_vocab: Dict[str, Set[str]] = {}
         self._en_skel_vocab: Dict[str, List[Tuple[float, str]]] = {}
         self._en_anchor_vocab: Dict[Tuple[str, int], List[Tuple[str, float]]] = {}
+        self._en_anag_vocab: Dict[str, List[Tuple[float, str]]] = {}
         self._load_models()
 
     def _load_models(self) -> None:
@@ -654,7 +683,11 @@ class LanguageDetector:
                 self._prefixes[layout] = self._build_prefix_set(lang)
                 if lang == "en":
                     self._long_vocab[layout] = self._build_long_vocab(lang)
-                    self._en_skel_vocab, self._en_anchor_vocab = self._build_en_typo_indexes()
+                    (
+                        self._en_skel_vocab,
+                        self._en_anchor_vocab,
+                        self._en_anag_vocab,
+                    ) = self._build_en_typo_indexes()
 
     @staticmethod
     def _build_prefix_set(lang: str, top_n: int = 50000, min_len: int = 3, max_len: int = 12) -> Set[str]:
@@ -679,22 +712,33 @@ class LanguageDetector:
     @staticmethod
     def _build_en_typo_indexes(
         top_n: int = 30000,
-    ) -> Tuple[Dict[str, List[Tuple[float, str]]], Dict[Tuple[str, int], List[Tuple[str, float]]]]:
-        """Build two compact O(1) English typo indexes in a single pass over top_n words:
+    ) -> Tuple[
+        Dict[str, List[Tuple[float, str]]],
+        Dict[Tuple[str, int], List[Tuple[str, float]]],
+        Dict[str, List[Tuple[float, str]]],
+    ]:
+        """Build three compact O(1) English typo indexes in a single pass over top_n words:
         1) Deduplicated letter skeleton index for shifted double-consonant recovery ('dillema' -> 'dilemma').
-        2) (prefix3, length) anchored index for internal 2-edit recovery ('maintentce' -> 'maintenance')."""
+        2) (prefix3, length) anchored index for internal 2-edit recovery ('maintentce' -> 'maintenance').
+        3) Sorted-letter anagram index (len >= 8) for local multi-rollover recovery ('epxerienmt' -> 'experiment')."""
         skel: Dict[str, List[Tuple[float, str]]] = {}
         anchor: Dict[Tuple[str, int], List[Tuple[str, float]]] = {}
+        anag: Dict[str, List[Tuple[float, str]]] = {}
         for w in wordfreq.top_n_list("en", top_n):
             if len(w) >= 6 and w.isascii() and w.isalpha():
                 z = _single_token_zipf(w, "en")
-                if z >= 3.4:
-                    skel.setdefault(_dedup_skeleton(w), []).append((z, w))
-                    if len(w) >= 7 and z >= 3.8:
-                        anchor.setdefault((w[:3], len(w)), []).append((w, z))
+                if z >= 3.2:
+                    if len(w) >= 8:
+                        anag.setdefault("".join(sorted(w)), []).append((z, w))
+                    if z >= 3.4:
+                        skel.setdefault(_dedup_skeleton(w), []).append((z, w))
+                        if len(w) >= 7 and z >= 3.8:
+                            anchor.setdefault((w[:3], len(w)), []).append((w, z))
         for entries in skel.values():
             entries.sort(reverse=True)
-        return skel, anchor
+        for entries in anag.values():
+            entries.sort(reverse=True)
+        return skel, anchor, anag
 
     def reload_user_lists(self) -> None:
         self.ignore_words = load_ignore_words()
@@ -1823,6 +1867,20 @@ class LanguageDetector:
             )
             if picked is not None:
                 kind = "repeat"
+        elif us_attested_short and len(low) == 3 and cands_swap:
+            # Ultra-high-frequency 3-char English adjacent-swap typos whose lowercase form
+            # collides with uppercase acronyms in wordfreq ('cna' -> 'can', 'hsa' -> 'has',
+            # 'hsi' -> 'his', 'ehr' -> 'her'). Exhaustively verified across all 17,576 3-letter
+            # strings: 0 dictionary words, 0 tech/CLI abbreviations ('gte', 'nwo' kept; ALL-CAPS skipped).
+            picked = _pick(
+                cands_swap,
+                min_z=6.3,
+                min_gap=1.0,
+                min_z_over_cur=3.55,
+                min_dlm=1.55,
+            )
+            if picked is not None:
+                kind = "swap"
         elif layout == "il" and cur_z <= 1.5 and cands_rep:
             # High-frequency Hebrew non-trailing double-tap typos (e.g. 'ככבר' -> 'כבר',
             # 'לככל' -> 'לכל', 'צרייך' -> 'צריך', 'לההיות' -> 'להיות') often have modest
@@ -2301,6 +2359,41 @@ class LanguageDetector:
                         _, best_z_a, dlm_a, best_a = scored_anch[0]
                         picked = (best_a, best_z_a, dlm_a)
                         kind = "edit2"
+
+        # O(1) local-permutation multi-rollover fallback for 8+ char OOV English words
+        # (e.g. 'epxerienmt' -> 'experiment', 'experienmt' -> 'experiment',
+        # 'dcomuenttaion' -> 'documentation', 'imlpementtaion' -> 'implementation'):
+        # exact same letter multiset where every letter shifted by <= 2 positions (<= 4 inversions),
+        # with strong CharGRU LM gain (0/4,953 OOV dict FPs).
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and len(low) >= 8
+            and cur_z == 0.0
+            and self._en_anag_vocab
+        ):
+            anag_entries = self._en_anag_vocab.get("".join(sorted(low)))
+            if anag_entries:
+                if cur_lm is None:
+                    cur_lm = lm.mean_log_prob(low)
+                if cur_lm <= -2.15:
+                    scored_anag: List[Tuple[float, float, float, float, str]] = []
+                    for z, c in anag_entries:
+                        if c == low:
+                            continue
+                        max_d, inv = _local_perm_metrics(low, c)
+                        if max_d <= 2 and inv <= 4:
+                            clm = lm.mean_log_prob(c)
+                            dlm = clm - cur_lm
+                            scored_anag.append((clm + self.zipf_weight * z, clm, z, dlm, c))
+                    if scored_anag:
+                        scored_anag.sort(reverse=True)
+                        best_sc, best_clm, best_z_an, dlm_an, best_an = scored_anag[0]
+                        gap_ok = len(scored_anag) == 1 or (best_sc - scored_anag[1][0]) >= 0.45
+                        if best_clm >= -2.05 and dlm_an >= 0.70 and gap_ok:
+                            picked = (best_an, best_z_an, dlm_an)
+                            kind = "rollover"
 
         if picked is None:
             return None

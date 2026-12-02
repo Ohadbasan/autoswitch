@@ -303,6 +303,11 @@ class TestDetector(unittest.TestCase):
         # Must fix clear single-char repetitions, adjacent swaps, and omissions
         should_fix = [
             ("teh", "us", "the"),
+            ("cna", "us", "can"),
+            ("Cna", "us", "Can"),
+            ("hsa", "us", "has"),
+            ("hsi", "us", "his"),
+            ("ehr", "us", "her"),
             ("thse", "us", "these"),
             ("Thse", "us", "These"),
             ("suers", "us", "users"),
@@ -380,6 +385,10 @@ class TestDetector(unittest.TestCase):
             ("subscirptions", "us", "subscriptions"),
             ("comunicatoin", "us", "communication"),
             ("expeirnece", "us", "experience"),
+            ("epxerienmt", "us", "experiment"),
+            ("experienmt", "us", "experiment"),
+            ("dcomuenttaion", "us", "documentation"),
+            ("imlpementtaion", "us", "implementation"),
             ("senstence:", "us", "sentence:"),
             ("senstrence:", "us", "sentence:"),
             ("sentec:", "us", "sentence:"),
@@ -514,6 +523,9 @@ class TestDetector(unittest.TestCase):
             ("beseder", "us"), ("shtein", "us"), ("techina", "us"),
             ("davi", "us"), ("amil", "us"), ("eben", "us"), ("leda", "us"), ("noe", "us"),
             ("acme", "us"), ("veer", "us"), ("untied", "us"), ("minuet", "us"), ("fromm", "us"),
+            ("CNA", "us"), ("HSA", "us"), ("HSI", "us"), ("EHR", "us"),
+            ("gte", "us"), ("nwo", "us"), ("blankest", "us"), ("contuses", "us"),
+            ("sanserif", "us"), ("tinseled", "us"),
             ("פופ", "il"), ("ראפ", "il"), ("טיפ", "il"), ("ליפ", "il"),
             ("וואלה", "il"), ("אורי", "il"), ("לשום", "il"),
             # Real Hebrew inflections / slang / proclitics must NEVER be overcorrected
