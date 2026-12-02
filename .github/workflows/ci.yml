@@ -140,9 +140,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install runtime deps & run tests
+      - name: Install runtime deps
+        run: pip install numpy wordfreq
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Probe Windows layout & tray APIs
         run: |
-          pip install numpy wordfreq
-          python -m unittest discover -s tests -v
           python -c "from autoswitch.platform_win import WindowsLayoutManager; lm = WindowsLayoutManager(); print('Win layout:', lm.get_current_layout(), 'sources:', lm.get_sources())"
           python -c "from autoswitch.tray import TrayController, create_tray; st = {'enabled': True, 'minor_typo_correction': True, 'toggle_hotkey': 'double_rshift', 'layout': 'us', 'switch_count': 0}; t = create_tray(TrayController(lambda: st, lambda v: None, lambda v: None, lambda h: None, lambda: None)); ok = t.start(); print('Win tray started:', ok); t.refresh(); t.stop()"

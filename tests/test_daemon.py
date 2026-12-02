@@ -1580,6 +1580,9 @@ class TestDaemonPassthrough(unittest.TestCase):
     def test_linux_notifications_are_transient_and_replace_in_place(self) -> None:
         """Linux enable/disable notifications must pass transient=True and reuse replaces_id
         so GNOME Shell never accumulates stale notifications in the notification tray."""
+        import sys
+        import types
+
         _, daemon = self._make_daemon("us")
         calls = []
 
@@ -1597,8 +1600,57 @@ class TestDaemonPassthrough(unittest.TestCase):
                 replaces_id = unpacked[1]
                 return _FakeResult(replaces_id if replaces_id else 77)
 
+        def _fake_gi_modules():
+            def _unpack(val):
+                if isinstance(val, _FakeVariant):
+                    return _unpack(val._value)
+                if isinstance(val, tuple):
+                    return tuple(_unpack(v) for v in val)
+                if isinstance(val, list):
+                    return [_unpack(v) for v in val]
+                if isinstance(val, dict):
+                    return {k: _unpack(v) for k, v in val.items()}
+                return val
+
+            class _FakeVariant:
+                def __init__(self, fmt: str, value) -> None:
+                    self._fmt = fmt
+                    self._value = value
+
+                def unpack(self):
+                    return _unpack(self._value)
+
+            class _FakeVariantType:
+                @staticmethod
+                def new(sig: str):
+                    return sig
+
+            class _FakeGLib:
+                Variant = _FakeVariant
+                VariantType = _FakeVariantType
+
+            class _FakeGio:
+                class BusType:
+                    SESSION = 2
+
+                class DBusCallFlags:
+                    NONE = 0
+
+            gi_mod = types.ModuleType("gi")
+            repo_mod = types.ModuleType("gi.repository")
+            repo_mod.Gio = _FakeGio
+            repo_mod.GLib = _FakeGLib
+            gi_mod.repository = repo_mod
+            return {"gi": gi_mod, "gi.repository": repo_mod}
+
+        try:
+            from gi.repository import Gio as _RealGio, GLib as _RealGLib  # noqa: F401
+            gi_patch = patch.dict(sys.modules, {})
+        except Exception:
+            gi_patch = patch.dict(sys.modules, _fake_gi_modules())
+
         daemon._notify_bus = _FakeBus()
-        with patch("autoswitch.daemon.sys.platform", "linux"):
+        with patch("autoswitch.daemon.sys.platform", "linux"), gi_patch:
             self.assertTrue(daemon._send_linux_dbus_notification("Paused"))
             self.assertTrue(daemon._send_linux_dbus_notification("Active"))
 
