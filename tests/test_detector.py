@@ -382,6 +382,12 @@ class TestDetector(unittest.TestCase):
             ("langug", "us", "language"),
             ("sexpected.", "us", "expected."),
             ("tfast", "us", "fast"),
+            ("eright?", "us", "right?"),
+            ("p[olymarket", "us", "polymarket"),
+            ("p[roblem", "us", "problem"),
+            ("p[lease", "us", "please"),
+            ("l;ike", "us", "like"),
+            ("reall;y", "us", "really"),
             ("theis", "us", "this"),
             ("wirth", "us", "with"),
             ("tjat", "us", "that"),
@@ -494,6 +500,8 @@ class TestDetector(unittest.TestCase):
             ("fgets", "us"), ("fclose", "us"), ("fstat", "us"), ("rtime", "us"),
             ("readv", "us"), ("vcode", "us"), ("Theis", "us"), ("Wirth", "us"),
             ("amd", "us"), ("fadt", "us"), ("thinkg", "us"), ("thnk", "us"),
+            ("p[x", "us"), ("dp[idx", "us"), ("map[key", "us"), ("arr[i]", "us"),
+            ("foo;bar", "us"), ("out;put", "us"), ("[polymarket", "us"),
             ("פופ", "il"), ("ראפ", "il"), ("טיפ", "il"), ("ליפ", "il"),
             ("וואלה", "il"), ("אורי", "il"), ("לשום", "il"),
             # Real Hebrew inflections / slang / proclitics must NEVER be overcorrected
@@ -581,6 +589,11 @@ class TestDetector(unittest.TestCase):
             ("reallygood", "us", "really good"),
             ("veryimportant", "us", "very important"),
             ("actuallyworking", "us", "actually working"),
+            ("thesntence", "us", "the sentence"),
+            ("theproblm", "us", "the problem"),
+            ("themessge", "us", "the message"),
+            ("thisswtich", "us", "this switch"),
+            ("reallyimprtant", "us", "really important"),
             ("שלוםעולם", "il", "שלום עולם"),
             ("אניחושב", "il", "אני חושב"),
             ("איןבעיה", "il", "אין בעיה"),
@@ -614,6 +627,48 @@ class TestDetector(unittest.TestCase):
             keys = string_to_keystrokes(safe_w, lay)
             res = self.det.suggest_missing_space_typo(keys, lay)
             self.assertIsNone(res, f"False positive missing-space split on {safe_w!r} [{lay}]: {res}")
+
+        # Contextual disambiguation (lookbehind & 1-word lookahead back-correction)
+        ctx_fix = [
+            ("i", "thnk", "think", False),
+            ("don't", "thnk", "think", False),
+            ("i", "thinkg", "think", False),
+            ("this", "thinkg", "thing", False),
+            ("as", "fadt", "fast", False),
+            ("in", "fadt", "fact", False),
+            ("beginning", "onf", "of", False),
+            ("thnk", "you", "thank you", True),
+            ("thnk", "about", "think about", True),
+            ("thinkg", "is", "thing is", True),
+            ("thinkg", "about", "think about", True),
+            ("fadt", "as", "fast as", True),
+            ("fadt", "that", "fact that", True),
+            ("amd", "the", "and the", True),
+            ("amd", "i", "and i", True),
+            ("amd", "when", "and when", True),
+        ]
+        for w1, w2, expected, exp_replaces_prev in ctx_fix:
+            k1 = string_to_keystrokes(w1, "us")
+            k2 = string_to_keystrokes(w2, "us")
+            res = self.det.suggest_context_typo(k1, k2, "us")
+            self.assertIsNotNone(res, f"Expected context typo fix for {w1!r} {w2!r}")
+            dec, replaces_prev = res
+            self.assertEqual(dec.to_text, expected)
+            self.assertEqual(replaces_prev, exp_replaces_prev)
+
+        for w1, w2 in [
+            ("amd", "gpu"),
+            ("amd", "ryzen"),
+            ("amd", "also"),
+            ("AMD", "the"),
+            ("hello", "world"),
+        ]:
+            k1 = string_to_keystrokes(w1, "us")
+            k2 = string_to_keystrokes(w2, "us")
+            self.assertIsNone(
+                self.det.suggest_context_typo(k1, k2, "us"),
+                f"False positive context typo fix on {w1!r} {w2!r}",
+            )
 
     def test_slash_commands_typed_in_hebrew_switch_to_us(self) -> None:
         """Slash commands typed while stuck in Hebrew (e.g. `.מק'` -> `/new`, `.יקךפ` -> `/help`)

@@ -169,7 +169,7 @@ class AutoSwitchDaemon:
 
         # History for Multi-word Back-correction / Context / Status
         self._last_completed: Optional[CompletedWord] = None
-        self._word_chain: Deque[CompletedWord] = deque(maxlen=3)
+        self._word_chain: Deque[CompletedWord] = deque(maxlen=5)
         self._last_auto: Optional[AutoSwitchRecord] = None
         self._last_il_time: float = 0.0
         self._open_single_quote: bool = False
@@ -462,16 +462,20 @@ class AutoSwitchDaemon:
     ) -> List[CompletedWord]:
         prefix_words: List[CompletedWord] = []
         ref_time = now
+        total_chars = 0
         for prev_word in reversed(prior_chain):
+            word_chars = len(prev_word.keys) + 1
             if (
                 prev_word.back_correctable
                 and prev_word.layout == from_layout
                 and prev_word.trigger is not None
                 and prev_word.trigger.code == KEY_SPACE
                 and (ref_time - prev_word.timestamp) <= 6.0
+                and (total_chars + word_chars) <= 45
                 and self.detector.should_back_correct(prev_word.keys, from_layout, to_layout)
             ):
                 prefix_words.append(prev_word)
+                total_chars += word_chars
                 ref_time = prev_word.timestamp
             else:
                 break
@@ -1229,13 +1233,32 @@ class AutoSwitchDaemon:
                     and (now - prior_chain[-1].timestamp) <= 6.0
                 ):
                     prev_w = prior_chain[-1]
-                    space_typo = self.detector.suggest_space_shift_typo(
-                        prev_w.keys, keys, current_layout
+                    last_sp = -1
+                    for sp_i, sp_ks in enumerate(prev_w.keys):
+                        if sp_ks.code == KEY_SPACE:
+                            last_sp = sp_i
+                    prev_tail_keys = prev_w.keys[last_sp + 1 :] if last_sp >= 0 else prev_w.keys
+                    space_typo = (
+                        self.detector.suggest_space_shift_typo(
+                            prev_w.keys, keys, current_layout
+                        )
+                        if last_sp < 0
+                        else None
                     )
                     if space_typo is not None:
                         typo = space_typo
                         delete_typo_count = len(prev_w.keys) + 1 + len(keys)
                         replaced_prev_word = True
+                    elif prev_tail_keys:
+                        ctx_res = self.detector.suggest_context_typo(
+                            prev_tail_keys, keys, current_layout
+                        )
+                        if ctx_res is not None:
+                            ctx_typo, replaces_prev = ctx_res
+                            typo = ctx_typo
+                            if replaces_prev:
+                                delete_typo_count = len(prev_tail_keys) + 1 + len(keys)
+                                replaced_prev_word = last_sp < 0
 
                 if typo is not None and self._is_typo_blocked_by_user(
                     current_layout, typo.from_text, now
@@ -1312,7 +1335,7 @@ class AutoSwitchDaemon:
 
         self._pending_typo_undo = None
 
-        # Walk backward across up to 3 uninterrupted Space-separated prefix words
+        # Walk backward across up to 5 uninterrupted Space-separated prefix words (<= 45 chars)
         prefix_words: List[CompletedWord] = list(seq_prefix_words)
         remaining_prior = (
             prior_chain[: len(prior_chain) - len(seq_prefix_words)]
@@ -1321,18 +1344,22 @@ class AutoSwitchDaemon:
         )
         extra_prefixes: List[CompletedWord] = []
         ref_time = seq_prefix_words[0].timestamp if seq_prefix_words else now
+        total_prefix_chars = sum(len(pw.keys) + 1 for pw in seq_prefix_words)
         for prev_word in reversed(remaining_prior):
+            word_chars = len(prev_word.keys) + 1
             if (
                 prev_word.back_correctable
                 and prev_word.layout == decision.from_layout
                 and prev_word.trigger is not None
                 and prev_word.trigger.code == KEY_SPACE
                 and (ref_time - prev_word.timestamp) <= 6.0
+                and (total_prefix_chars + word_chars) <= 45
                 and self.detector.should_back_correct(
                     prev_word.keys, decision.from_layout, decision.to_layout
                 )
             ):
                 extra_prefixes.append(prev_word)
+                total_prefix_chars += word_chars
                 ref_time = prev_word.timestamp
             else:
                 break

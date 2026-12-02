@@ -1262,6 +1262,25 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop3h.text, "אני אוכל בשעות קבועות ")
         self.assertEqual(desktop3h.layout, "il")
 
+        # 3i) Contextual disambiguation (lookbehind & lookahead), internal '[' fat-finger ('p[olymarket'),
+        #     split+typo ('thesntence'), and 'eright?'
+        desktop3i, daemon3i = self._make_daemon("us")
+        for w in "i thnk p[olymarket is great in the beginning onf thesntence thnk you amd the fadt it fadt as".split():
+            daemon3i.process_events(_tap_keystrokes(desktop3i, string_to_keystrokes(w, "us"), trailing_space=True))
+        daemon3i.process_events(_tap_keystrokes(desktop3i, string_to_keystrokes("eright?", "us"), trailing_space=False))
+        self.assertEqual(
+            desktop3i.text,
+            "i think polymarket is great in the beginning of the sentence thank you and the fact it fast as right?",
+        )
+        self.assertEqual(desktop3i.layout, "us")
+
+        # 3j) 4-word ambiguous wrong-layout prefix back-correction ('so i do to think' typed in Hebrew)
+        desktop3j, daemon3j = self._make_daemon("il")
+        for w in ["so", "i", "do", "to", "think"]:
+            daemon3j.process_events(_tap_keystrokes(desktop3j, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(desktop3j.text, "so i do to think ")
+        self.assertEqual(desktop3j.layout, "us")
+
         # 4) Alt+Enter fixes 'senstence:' cleanly and preserves Alt+Enter shortcut with zero stuck keys
         desktop4, daemon4 = self._make_daemon("us")
         evs4 = _tap_keystrokes(desktop4, string_to_keystrokes("senstence:", "us"), trailing_space=False)

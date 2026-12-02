@@ -72,6 +72,112 @@ _EN_SPACED_NT_STEMS = frozenset({
     "haven", "hasn", "hadn", "shouldn", "couldn", "wouldn",
 })
 
+# Physical QWERTY letters adjacent to stray internal '[' or ';' (e.g. 'p[olymarket' -> 'polymarket',
+# 'p[roblem' -> 'problem', 'l;ike' -> 'like', 'reall;y' -> 'really').
+_US_INTERNAL_PUNCT_ADJ: Dict[str, frozenset] = {
+    "[": frozenset("p"),
+    ";": frozenset("lpo"),
+}
+
+# Context-disambiguated English typos where a single word is genuinely ambiguous on its own
+# ('thnk' = think/thank, 'thinkg' = think/thing/thinking, 'fadt' = fast/fact, 'onf' = of/on,
+# 'amd' = AMD/and), but the immediately preceding or following word makes the intent unambiguous.
+_EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
+    "thnk": (
+        (
+            frozenset({
+                "i", "we", "you", "they", "don't", "didn't", "can't", "cannot",
+                "would", "should", "will", "might", "may", "must", "just", "really",
+                "still", "also", "always", "never", "even", "only", "to", "not",
+            }),
+            "think",
+        ),
+    ),
+    "thinkg": (
+        (
+            frozenset({
+                "i", "we", "you", "they", "don't", "didn't", "can't", "cannot",
+                "would", "should", "will", "might", "may", "must", "to",
+            }),
+            "think",
+        ),
+        (
+            frozenset({
+                "a", "the", "this", "that", "one", "some", "any", "every", "each",
+                "same", "only", "other", "another", "good", "bad", "great", "best",
+                "worst", "whole", "first", "last", "next", "main", "big", "weird",
+            }),
+            "thing",
+        ),
+    ),
+    "fadt": (
+        (
+            frozenset({
+                "as", "so", "too", "very", "really", "pretty", "super", "how",
+                "type", "typing", "run", "running", "move", "moving", "go", "going",
+            }),
+            "fast",
+        ),
+        (
+            frozenset({"in", "the", "a", "this", "that"}),
+            "fact",
+        ),
+    ),
+    "onf": (
+        (
+            frozenset({
+                "beginning", "end", "middle", "top", "bottom", "front", "back", "side",
+                "part", "parts", "kind", "kinds", "sort", "sorts", "lot", "lots", "out",
+                "most", "some", "all", "none", "one", "both", "each", "half", "instead",
+                "because", "full", "aware", "tired", "sure", "proud", "afraid", "list",
+                "number", "set", "pair", "group", "couple", "rest", "way", "size",
+                "cost", "price", "rate", "level", "state", "case", "point", "sense",
+                "lack", "loss", "type", "types", "time", "years", "days", "weeks",
+            }),
+            "of",
+        ),
+    ),
+}
+
+_EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
+    "thnk": (
+        (frozenset({"you", "god", "goodness", "him", "her", "them", "everyone"}), "thank"),
+        (
+            frozenset({
+                "about", "that", "so", "it", "it's", "this", "we", "i", "they",
+                "he", "she", "of", "through", "twice", "back", "ahead",
+            }),
+            "think",
+        ),
+    ),
+    "thinkg": (
+        (
+            frozenset({"about", "that", "so", "we", "i", "they", "he", "she", "it's", "of"}),
+            "think",
+        ),
+        (
+            frozenset({"is", "was"}),
+            "thing",
+        ),
+    ),
+    "fadt": (
+        (frozenset({"as", "enough"}), "fast"),
+        (frozenset({"that", "is", "was"}), "fact"),
+    ),
+    # Lowercase 'amd' followed by tokens grammatically impossible right after the noun "AMD"
+    # (never touches 'amd gpu', 'amd cpu', 'amd ryzen', 'amd makes', 'amd also', or 'AMD ...').
+    "amd": (
+        (
+            frozenset({
+                "the", "a", "an", "i", "we", "they", "it", "it's",
+                "this", "that", "these", "those", "if", "when", "while",
+                "then", "there", "here", "not", "what", "how", "why", "where",
+            }),
+            "and",
+        ),
+    ),
+}
+
 # Characters that unequivocally mark code, numbers, URLs, emails, or shell syntax
 NON_PROSE_CHARS = set("0123456789_@=+*&|$#%^~\\<>")
 
@@ -1272,6 +1378,74 @@ class LanguageDetector:
                                 to_zipf=stem_fix.to_zipf,
                             )
             return None
+        # Stray adjacent-key '[' or ';' accidentally typed inside an English word
+        # (e.g. 'p[olymarket' -> 'polymarket', 'p[roblem' -> 'problem', 'p[lease' -> 'please',
+        # 'l;ike' -> 'like', 'reall;y' -> 'really'), while protecting code ('arr[i]', 'map[key',
+        # 'p[x', 'dp[idx', 'foo;bar', 'out;put').
+        if (
+            layout == "us"
+            and "]" not in core
+            and (core.count("[") + core.count(";")) == 1
+            and word.lower() not in self.ignore_words
+            and core.lower() not in self.ignore_words
+        ):
+            pchar = "[" if "[" in core else ";"
+            pidx = core.index(pchar)
+            if 0 < pidx < len(core) - 1:
+                left_p, right_p = core[:pidx], core[pidx + 1 :]
+                if (
+                    left_p.isascii()
+                    and right_p.isascii()
+                    and left_p.isalpha()
+                    and right_p.isalpha()
+                    and (
+                        left_p[-1].lower() in _US_INTERNAL_PUNCT_ADJ[pchar]
+                        or right_p[0].lower() in _US_INTERNAL_PUNCT_ADJ[pchar]
+                    )
+                ):
+                    clean_raw = left_p + right_p
+                    is_t_p = clean_raw[0].isupper() and clean_raw[1:].islower()
+                    if clean_raw.islower() or is_t_p:
+                        clean_low = clean_raw.lower()
+                        z_clean = _single_token_zipf(clean_low, "en")
+                        z_left = _single_token_zipf(left_p.lower(), "en")
+                        z_right = _single_token_zipf(right_p.lower(), "en")
+                        lm_p = self._lms[layout]
+                        c_lm_p = lm_p.mean_log_prob(clean_low)
+                        dlm_p = c_lm_p - lm_p.mean_log_prob(core.lower())
+                        two_real = (
+                            len(left_p) >= 3
+                            and len(right_p) >= 3
+                            and z_left >= 3.5
+                            and z_right >= 3.5
+                        )
+                        ok_attested = (
+                            z_clean >= 3.5
+                            and not (pchar == ";" and two_real)
+                            and dlm_p >= 0.50
+                        )
+                        ok_oov = (
+                            z_clean == 0.0
+                            and z_right == 0.0
+                            and (len(left_p) == 1 or z_left < 3.0)
+                            and len(clean_low) >= 6
+                            and c_lm_p >= -2.75
+                            and dlm_p >= 0.85
+                        )
+                        if ok_attested or ok_oov:
+                            idx_p = word.find(core)
+                            fixed_word = word[:idx_p] + clean_raw + word[idx_p + len(core) :]
+                            fixed_keys = string_to_keystrokes(fixed_word, layout)
+                            if fixed_keys and fixed_word != word:
+                                return TypoDecision(
+                                    layout=layout,
+                                    from_text=word,
+                                    to_text=fixed_word,
+                                    keys=fixed_keys,
+                                    kind="insert",
+                                    reason=f"typo:insert(punct:{pchar}, z:0.0->{z_clean:.1f}, Δlm:{dlm_p:+.2f})",
+                                    to_zipf=z_clean,
+                                )
         if not _is_clean_script_token(core, lang):
             return None
         if any(c in '-"' for c in core):
@@ -1697,8 +1871,9 @@ class LanguageDetector:
                 kind = "insert"
         if picked is None and cands_ins_lead:
             # Leading adjacent-key fat-finger insertion on OOV English words (e.g. 'sexpected' -> 'expected',
-            # 'tfast' -> 'fast', 'sworking' -> 'working'), gated at high Zipf & protecting C/Unix single-letter
-            # prefixes ('uinput', 'xserver', 'fgets', 'fclose', 'ftell', 'rtime', 'vcode'). 0/63,875 dict FPs.
+            # 'tfast' -> 'fast', 'eright' -> 'right', 'sworking' -> 'working'), gated at high Zipf & protecting
+            # C/Unix single-letter prefixes ('uinput', 'xserver', 'fgets', 'fclose', 'fstat', 'rtime', 'vcode').
+            # 0/63,875 dict FPs.
             picked = _pick(
                 cands_ins_lead,
                 min_z=4.8 if len(low) >= 7 else 5.0,
@@ -1707,6 +1882,15 @@ class LanguageDetector:
                 min_dlm=0.35 if len(low) >= 7 else 0.55,
                 allow_compound=False,
             )
+            if picked is None:
+                picked = _pick(
+                    cands_ins_lead,
+                    min_z=5.5,
+                    min_gap=1.3,
+                    min_z_over_cur=3.0,
+                    min_dlm=0.18,
+                    allow_compound=False,
+                )
             if picked is not None:
                 kind = "insert"
         if picked is None and cands_ins_long:
@@ -2287,6 +2471,31 @@ class LanguageDetector:
                         if dlm >= 0.15:
                             zb = zb_out
                             ok = True
+                # Path 5: OOV 8+ char merge of non-compounding function/adverb prefix + minor typo
+                # in the right half (e.g. 'thesntence' -> 'the sentence', 'theproblm' -> 'the problem',
+                # 'themessge' -> 'the message', 'thisswtich' -> 'this switch'). 0/63,737 dict FPs.
+                if (
+                    not ok
+                    and cur_z == 0.0
+                    and len(low) >= 8
+                    and zb == 0.0
+                    and len(b) >= 5
+                    and (a in _EN_SPLIT_LEFT or a in _EN_ADVERB_PREFIXES)
+                    and _compound_zipf(low, "en") < 3.5
+                ):
+                    b_ks = string_to_keystrokes(b, "us")
+                    if b_ks:
+                        b_fix = self.suggest_minor_typo(b_ks, "us")
+                        if b_fix is not None and b_fix.to_zipf >= 4.2 and b_fix.to_text != b:
+                            b_cand = b_fix.to_text
+                            dlm = (
+                                (lm.mean_log_prob(a) * len(a) + lm.mean_log_prob(b_cand) * len(b_cand))
+                                / len(low)
+                            ) - w_lm
+                            if dlm >= 0.35:
+                                b_out = b_cand
+                                zb = b_fix.to_zipf
+                                ok = True
                 if not ok:
                     if za < 4.2 or zb < 4.2:
                         continue
@@ -2379,3 +2588,102 @@ class LanguageDetector:
             reason=reason,
             to_zipf=min(za, zb),
         )
+
+    def suggest_context_typo(
+        self,
+        prev_keys: List[KeyStroke],
+        cur_keys: List[KeyStroke],
+        layout: str,
+    ) -> Optional[Tuple[TypoDecision, bool]]:
+        """Disambiguate a genuinely ambiguous typo using its immediate neighbor word.
+        Returns `(TypoDecision, replaces_prev_word)`:
+        - Lookbehind (`replaces_prev_word=False`): `prev_word` clarifies `cur_word` immediately
+          (e.g. 'i thnk' -> 'think', 'i thinkg' -> 'think', 'this thinkg' -> 'thing',
+          'as fadt' -> 'fast', 'in fadt' -> 'fact', 'beginning onf' -> 'of').
+        - Lookahead (`replaces_prev_word=True`): `cur_word` clarifies `prev_word` after the fact
+          (e.g. 'thnk you' -> 'thank you', 'thnk about' -> 'think about', 'fadt as' -> 'fast as',
+          'amd the' -> 'and the', 'amd i' -> 'and i')."""
+        if layout != "us" or layout not in self._lms:
+            return None
+        if not (1 <= len(prev_keys) <= 24 and 1 <= len(cur_keys) <= 24):
+            return None
+
+        w1 = render_keystrokes(prev_keys, layout)
+        w2 = render_keystrokes(cur_keys, layout)
+        if not w1 or not w2:
+            return None
+        if any(c in NON_PROSE_CHARS for c in w1) or any(c in NON_PROSE_CHARS for c in w2):
+            return None
+
+        c1 = _strip_outer_punct(w1, layout)
+        c2 = _strip_outer_punct(w2, layout)
+        if not c1 or not c2:
+            return None
+        l1 = c1.lower()
+        l2 = c2.lower()
+
+        # 1) Lookbehind: prev_word disambiguates cur_word (zero extra backspaces)
+        if (
+            l2 in _EN_CTX_AFTER_PREV
+            and w2.lower() not in self.ignore_words
+            and l2 not in self.ignore_words
+            and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
+        ):
+            for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
+                if l1 in prev_set:
+                    is_t2 = len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()
+                    fixed_c2 = (replacement[0].upper() + replacement[1:]) if is_t2 else replacement
+                    idx2 = w2.find(c2)
+                    fixed_w2 = w2[:idx2] + fixed_c2 + w2[idx2 + len(c2) :]
+                    k2 = string_to_keystrokes(fixed_w2, layout)
+                    if k2 and fixed_w2 != w2:
+                        tz = _single_token_zipf(replacement, "en")
+                        return (
+                            TypoDecision(
+                                layout=layout,
+                                from_text=w2,
+                                to_text=fixed_w2,
+                                keys=k2,
+                                kind="ctx",
+                                reason=f"typo:ctx(after:{l1}, z:{tz:.1f})",
+                                to_zipf=tz,
+                            ),
+                            False,
+                        )
+
+        # 2) Lookahead: cur_word disambiguates prev_word (back-correct prev_word + cur_word)
+        if (
+            l1 in _EN_CTX_BEFORE_NEXT
+            and w1.lower() not in self.ignore_words
+            and l1 not in self.ignore_words
+            and not w1.isupper()
+            and not _is_camel_case(w1)
+            # Never touch capitalized 'Amd' / 'AMD'
+            and (l1 != "amd" or c1.islower())
+            and (c1.islower() or (len(c1) >= 2 and c1[0].isupper() and c1[1:].islower()))
+            # Skip if w1 ends with sentence-ending punctuation (separate clauses)
+            and not w1.endswith((".", "!", "?", ";", ":"))
+        ):
+            for next_set, replacement in _EN_CTX_BEFORE_NEXT[l1]:
+                if l2 in next_set:
+                    is_t1 = len(c1) >= 2 and c1[0].isupper() and c1[1:].islower()
+                    fixed_c1 = (replacement[0].upper() + replacement[1:]) if is_t1 else replacement
+                    idx1 = w1.find(c1)
+                    fixed_w1 = w1[:idx1] + fixed_c1 + w1[idx1 + len(c1) :]
+                    k1 = string_to_keystrokes(fixed_w1, layout)
+                    if k1 and fixed_w1 != w1:
+                        tz = _single_token_zipf(replacement, "en")
+                        return (
+                            TypoDecision(
+                                layout=layout,
+                                from_text=f"{w1} {w2}",
+                                to_text=f"{fixed_w1} {w2}",
+                                keys=k1 + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                                kind="ctx",
+                                reason=f"typo:ctx(before:{l2}, z:{tz:.1f})",
+                                to_zipf=tz,
+                            ),
+                            True,
+                        )
+
+        return None
