@@ -72,11 +72,12 @@ _EN_SPACED_NT_STEMS = frozenset({
     "haven", "hasn", "hadn", "shouldn", "couldn", "wouldn",
 })
 
-# Physical QWERTY letters adjacent to stray internal '[' or ';' (e.g. 'p[olymarket' -> 'polymarket',
-# 'p[roblem' -> 'problem', 'l;ike' -> 'like', 'reall;y' -> 'really').
+# Physical QWERTY letters/punctuation adjacent to stray internal '[' or ';'
+# (e.g. 'p[olymarket' -> 'polymarket', 'p[roblem' -> 'problem', 'l;ike' -> 'like',
+# 'reall;y' -> 'really', "let;'s" -> "let's", "don';t" -> "don't").
 _US_INTERNAL_PUNCT_ADJ: Dict[str, frozenset] = {
     "[": frozenset("p"),
-    ";": frozenset("lpo"),
+    ";": frozenset("lpo'"),
 }
 
 # Context-disambiguated English typos where a single word is genuinely ambiguous on its own
@@ -1472,17 +1473,19 @@ class LanguageDetector:
             pidx = core.index(pchar)
             if 0 < pidx < len(core) - 1:
                 left_p, right_p = core[:pidx], core[pidx + 1 :]
+                clean_raw = left_p + right_p
+                has_apos = "'" in clean_raw
+                clean_letters = clean_raw.replace("'", "") if (has_apos and pchar == ";") else clean_raw
                 if (
                     left_p.isascii()
                     and right_p.isascii()
-                    and left_p.isalpha()
-                    and right_p.isalpha()
+                    and clean_letters.isalpha()
+                    and (not has_apos or (clean_raw.count("'") == 1 and not clean_raw.startswith("'") and not clean_raw.endswith("'")))
                     and (
                         left_p[-1].lower() in _US_INTERNAL_PUNCT_ADJ[pchar]
                         or right_p[0].lower() in _US_INTERNAL_PUNCT_ADJ[pchar]
                     )
                 ):
-                    clean_raw = left_p + right_p
                     is_t_p = clean_raw[0].isupper() and clean_raw[1:].islower()
                     if clean_raw.islower() or is_t_p:
                         clean_low = clean_raw.lower()
@@ -1498,13 +1501,15 @@ class LanguageDetector:
                             and z_left >= 3.5
                             and z_right >= 3.5
                         )
+                        min_z_clean = 4.0 if has_apos else 3.5
                         ok_attested = (
-                            z_clean >= 3.5
+                            z_clean >= min_z_clean
                             and not (pchar == ";" and two_real)
                             and dlm_p >= 0.50
                         )
                         ok_oov = (
-                            z_clean == 0.0
+                            not has_apos
+                            and z_clean == 0.0
                             and z_right == 0.0
                             and (len(left_p) == 1 or z_left < 3.0)
                             and len(clean_low) >= 6

@@ -403,6 +403,12 @@ class TestDetector(unittest.TestCase):
             ("p[lease", "us", "please"),
             ("l;ike", "us", "like"),
             ("reall;y", "us", "really"),
+            ("let;'s", "us", "let's"),
+            ("let';s", "us", "let's"),
+            ("don;'t", "us", "don't"),
+            ("it;'s", "us", "it's"),
+            ("I;'m", "us", "I'm"),
+            ("Let;'s", "us", "Let's"),
             ("theis", "us", "this"),
             ("wirth", "us", "with"),
             ("tjat", "us", "that"),
@@ -496,6 +502,7 @@ class TestDetector(unittest.TestCase):
         # Must NEVER touch valid words, slang, elongations, tech tokens, names, or code
         must_keep = [
             ("nooo", "us"), ("sooo", "us"), ("oof", "us"), ("form", "us"), ("thee", "us"),
+            ("foo;'bar", "us"), ("a;'s", "us"), ("x;'y", "us"),
             ("autoswitch", "us"), ("opencode", "us"), ("tailscale", "us"), ("alacritty", "us"), ("kubectl", "us"), ("uriva", "us"),
             ("uinput", "us"), ("fstring", "us"), ("vtable", "us"), ("devs", "us"), ("bobs", "us"),
             ("grok", "us"), ("plz", "us"), ("tbh", "us"), ("ctrl", "us"), ("HTTP", "us"),
