@@ -550,11 +550,12 @@ def _vowel_runs(word: str) -> Tuple[str, ...]:
     return tuple(runs)
 
 
-def _dl_le2(a: str, b: str) -> int:
-    """Fast banded Damerau-Levenshtein distance capped at 3 (returns 0, 1, 2, or 3 if >2)."""
+def _dl_le(a: str, b: str, max_d: int = 2) -> int:
+    """Fast banded Damerau-Levenshtein distance capped at max_d + 1."""
+    cap = max_d + 1
     la, lb = len(a), len(b)
-    if abs(la - lb) > 2:
-        return 3
+    if abs(la - lb) > max_d:
+        return cap
     i = 0
     m = min(la, lb)
     while i < m and a[i] == b[i]:
@@ -568,17 +569,17 @@ def _dl_le2(a: str, b: str) -> int:
         lb -= 1
     a, b = a[:la], b[:lb]
     if la == 0:
-        return lb if lb <= 2 else 3
+        return lb if lb <= max_d else cap
     if lb == 0:
-        return la if la <= 2 else 3
+        return la if la <= max_d else cap
     prev2: Optional[List[int]] = None
     prev1 = list(range(lb + 1))
     for i in range(1, la + 1):
-        cur = [i] + [3] * lb
+        cur = [i] + [cap] * lb
         ai = a[i - 1]
         row_min = i
-        j_hi = min(lb, i + 2)
-        for j in range(max(1, i - 2), j_hi + 1):
+        j_hi = min(lb, i + max_d)
+        for j in range(max(1, i - max_d), j_hi + 1):
             v = prev1[j - 1] + (0 if ai == b[j - 1] else 1)
             if prev1[j] + 1 < v:
                 v = prev1[j] + 1
@@ -596,11 +597,16 @@ def _dl_le2(a: str, b: str) -> int:
             cur[j] = v
             if v < row_min:
                 row_min = v
-        if row_min > 2:
-            return 3
+        if row_min > max_d:
+            return cap
         prev2 = prev1
         prev1 = cur
-    return prev1[lb] if prev1[lb] <= 2 else 3
+    return prev1[lb] if prev1[lb] <= max_d else cap
+
+
+def _dl_le2(a: str, b: str) -> int:
+    """Fast banded Damerau-Levenshtein distance capped at 3 (returns 0, 1, 2, or 3 if >2)."""
+    return _dl_le(a, b, 2)
 
 
 def _is_subseq(small: str, big: str) -> bool:
@@ -3263,6 +3269,42 @@ class LanguageDetector:
                         if best_clm >= -2.05 and dlm_an >= 0.70 and gap_ok:
                             picked = (best_an, best_z_an, dlm_an)
                             kind = "rollover"
+
+        # Conservative anchored 3-edit Damerau-Levenshtein fallback for severely garbled
+        # 9+ char OOV English words (e.g. 'higlihgtes' -> 'highlights', 'higlhigtes' -> 'highlights'):
+        # requires matching 3-char prefix AND final char, |Δlen| <= 1, severely un-English input
+        # (cur_lm <= -2.95), high-freq clean target (z >= 4.0, clm >= -1.95, Δlm >= +1.25), and
+        # clear margin (>= 0.60). Verified 0/30,174 long dict words (even ignoring wordfreq).
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and len(low) >= 9
+            and cur_z == 0.0
+            and self._en_anchor_vocab
+        ):
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -2.95:
+                pref3 = low[:3]
+                last1 = low[-1]
+                scored_anch3: List[Tuple[float, float, float, str]] = []
+                for dl in (-1, 0, 1):
+                    for c, z in self._en_anchor_vocab.get((pref3, len(low) + dl), ()):
+                        if z < 4.0 or c[-1] != last1:
+                            continue
+                        d = _dl_le(low, c, 3)
+                        if d <= 3:
+                            clm = lm.mean_log_prob(c)
+                            dlm = clm - cur_lm
+                            if clm >= -1.95 and dlm >= 1.25:
+                                scored_anch3.append((clm + self.zipf_weight * z - 0.25 * d, z, dlm, c))
+                if scored_anch3:
+                    scored_anch3.sort(reverse=True)
+                    if len(scored_anch3) == 1 or (scored_anch3[0][0] - scored_anch3[1][0]) >= 0.60:
+                        _, best_z_a3, dlm_a3, best_a3 = scored_anch3[0]
+                        picked = (best_a3, best_z_a3, dlm_a3)
+                        kind = "edit3"
 
         if picked is None:
             return None

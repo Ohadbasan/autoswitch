@@ -1002,6 +1002,8 @@ class TestDetector(unittest.TestCase):
             ("wqe", "we"),
             ("gemiin", "gemini"),
             ("withdrawas", "withdrawals"),
+            ("higlihgtes", "highlights"),
+            ("higlhigtes", "highlights"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1067,6 +1069,7 @@ class TestDetector(unittest.TestCase):
             "Myt", "MYT", "IFD", "awt", "bge", "bne", "odf", "tfo", "mne", "qat", "azt", "wriest",
             "zurich", "england", "alines", "ginat", "odr", "okr", "Mty", "MTY", "uman",
             "Seea", "oura", "alice@gmail.com", "user@example.com", "kreaken",
+            "factotums", "highlanders", "higlihgte", "replensiihes",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),

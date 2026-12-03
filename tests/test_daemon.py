@@ -1582,6 +1582,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("i seea spike of 503", "i see a spike of 503 "),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com "),
             ("says withdrawas are paused", "says withdrawals are paused "),
+            ("plz donj't update me per pr, just higlihgtes", "plz don't update me per pr, just highlights "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1612,6 +1613,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("dekstop", "desktop"),
             ("meail", "email"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
+            ("higlihgtes", "highlights"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))
