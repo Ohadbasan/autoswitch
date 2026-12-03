@@ -953,6 +953,18 @@ class TestDetector(unittest.TestCase):
             ("likee", "like"),
             ("aree", "are"),
             ("froom", "from"),
+            ("srtat", "start"),
+            ("wlka", "walk"),
+            ("htru", "thru"),
+            ("wthi", "with"),
+            ("bcka", "back"),
+            ("wnta", "want"),
+            ("tkea", "take"),
+            ("mkea", "make"),
+            ("fsirt", "first"),
+            ("tnhik", "think"),
+            ("abtou", "about"),
+            ("smlla", "small"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
@@ -1003,6 +1015,8 @@ class TestDetector(unittest.TestCase):
             "webhook", "autoswitch", "opencode",
             "mmio", "mmap", "sshd", "ttys", "uuid", "ggml", "gguf", "llvm", "ttft", "llms", "ddns",
             "deice", "wrier", "fromm", "thee", "yess", "nooo", "butt", "cann", "nott",
+            "htop", "btop", "lsof", "fsck", "mkfs", "nvim", "tmux", "htmx", "trpc", "pnpm",
+            "uwsgi", "glibc", "btrfs", "nmcli", "evdev", "dmesg", "lsblk", "lspci",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),

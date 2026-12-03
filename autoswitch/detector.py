@@ -2127,6 +2127,27 @@ class LanguageDetector:
                 )
                 if picked is not None:
                     kind = "swap"
+        elif (
+            layout == "us"
+            and cur_z == 0.0
+            and not has_apos
+            and len(low) == 4
+            and cands_swap
+        ):
+            # Catastrophically un-English 4-char OOV adjacent-swap typos into medium-freq words
+            # (e.g. 'htru' -> 'thru', w_lm=-4.08, Δlm=+1.17). 0/73,445 dict FPs & 0 tech/CLI FPs.
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -3.50:
+                picked = _pick(
+                    cands_swap,
+                    min_z=3.7,
+                    min_gap=1.0,
+                    min_z_over_cur=2.6,
+                    min_dlm=1.05,
+                )
+                if picked is not None:
+                    kind = "swap"
         elif us_attested_short and cands_rep:
             # High-confidence English double-tap typos like 'hellp' -> 'help' (z:1.5->5.8,
             # Δz=+4.2, Δlm=+0.90) while protecting real words/names ('fromm', 'somme', 'homme').
@@ -2749,6 +2770,39 @@ class LanguageDetector:
                                 _, best_z_7so, dlm_7so, best_7so = scored_7so[0]
                                 picked = (best_7so, best_z_7so, dlm_7so)
                                 kind = "edit2"
+
+        # 3-char cyclic rollover (1 letter arriving 2 positions early/late, same first letter)
+        # on 4-6 char OOV English words (e.g. 'srtat' -> 'start', 'wlka' -> 'walk', 'wthi' -> 'with',
+        # 'bcka' -> 'back', 'wnta' -> 'want', 'tkea' -> 'take', 'mkea' -> 'make', 'tnhik' -> 'think',
+        # 'abtou' -> 'about', 'fomr' -> 'from'). 0/73,445 dict FPs & 0 tech/CLI FPs.
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and 4 <= len(low) <= 6
+            and cur_z == 0.0
+        ):
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -3.10:
+                cands_rot3: Set[str] = set()
+                for i in range(1, len(low) - 2):
+                    a_r, b_r, c_r = low[i], low[i + 1], low[i + 2]
+                    cands_rot3.add(low[:i] + b_r + c_r + a_r + low[i + 3 :])
+                    cands_rot3.add(low[:i] + c_r + a_r + b_r + low[i + 3 :])
+                cands_rot3.discard(low)
+                if cands_rot3:
+                    picked = _pick(
+                        cands_rot3,
+                        min_z=4.8,
+                        min_gap=1.2,
+                        min_z_over_cur=3.0,
+                        min_dlm=1.35,
+                        allow_compound=False,
+                        min_best_lm=-2.30,
+                    )
+                    if picked is not None:
+                        kind = "rollover"
 
         # Double non-consecutive adjacent-key fat-finger insertion on 7+ char OOV English words
         # (e.g. 'topklen' -> 'token' from simultaneous 'o'+'p' and 'k'+'l', 'swiotcgh' -> 'switch',
