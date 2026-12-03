@@ -19,8 +19,8 @@ When the user says they captured/added autoswitch reports (triggered via double-
      ```bash
      autoswitch restart
      ```
-   - Clear the processed reports once done so the next batch starts clean:
+   - Clear **only** the processed reports using the highest ID you actually inspected so any newer reports captured while fixing are preserved:
      ```bash
-     autoswitch reports clear
+     autoswitch reports clear --up-to <max_inspected_id>
      ```
    - Commit and push changes to `origin/main` when appropriate.

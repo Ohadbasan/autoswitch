@@ -214,28 +214,35 @@ class TestIssueReporting(unittest.TestCase):
             self.assertIn("#2", format_report_summary_line(loaded[1]))
             self.assertIn("missed switch here", format_report_detail(loaded[1]))
 
+            # Partial clear (--up-to) preserves newer reports
+            removed_partial = clear_reports(path=rpath, up_to_id=1)
+            self.assertEqual(removed_partial, 1)
+            remaining = load_reports(rpath)
+            self.assertEqual([r["id"] for r in remaining], [2])
+
             removed = clear_reports(path=rpath)
-            self.assertEqual(removed, 2)
+            self.assertEqual(removed, 1)
             self.assertEqual(load_reports(rpath), [])
 
     def test_cli_reports_list_show_note_clear(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             rpath = Path(tmp) / "reports.jsonl"
-            append_report(
-                {
-                    "captured_at": "2026-12-03T12:00:00",
-                    "source": "Double-tap Right Ctrl",
-                    "note": "",
-                    "summary": "[us] kept 'foo'",
-                    "initial_layout": "us",
-                    "current_layout": "us",
-                    "window_s": 20.0,
-                    "state": {},
-                    "decisions": [],
-                    "events": [],
-                },
-                path=rpath,
-            )
+            for summary in ("[us] kept 'foo'", "[us] kept 'bar'"):
+                append_report(
+                    {
+                        "captured_at": "2026-12-03T12:00:00",
+                        "source": "Double-tap Right Ctrl",
+                        "note": "",
+                        "summary": summary,
+                        "initial_layout": "us",
+                        "current_layout": "us",
+                        "window_s": 20.0,
+                        "state": {},
+                        "decisions": [],
+                        "events": [],
+                    },
+                    path=rpath,
+                )
 
             with patch("autoswitch.cli.reports_path", return_value=rpath), patch(
                 "autoswitch.reports.reports_path", return_value=rpath
@@ -249,7 +256,7 @@ class TestIssueReporting(unittest.TestCase):
 
                 buf = io.StringIO()
                 with redirect_stdout(buf):
-                    rc = cli.main(["reports", "note", "should", "have", "switched"])
+                    rc = cli.main(["reports", "note", "should", "have", "switched", "--id", "1"])
                 self.assertEqual(rc, 0)
                 self.assertIn("should have switched", buf.getvalue())
 
@@ -259,6 +266,13 @@ class TestIssueReporting(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertIn("Report #1", buf.getvalue())
                 self.assertIn("should have switched", buf.getvalue())
+
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli.main(["reports", "clear", "--up-to", "1"])
+                self.assertEqual(rc, 0)
+                self.assertIn("Cleared 1 report(s) up to #1 (1 remaining).", buf.getvalue())
+                self.assertEqual([r["id"] for r in load_reports(rpath)], [2])
 
                 buf = io.StringIO()
                 with redirect_stdout(buf):

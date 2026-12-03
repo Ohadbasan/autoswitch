@@ -234,8 +234,13 @@ def _cmd_reports(args: argparse.Namespace) -> int:
         print(f"Updated report #{updated['id']} note: {updated['note']!r}")
         return 0
     if action == "clear":
-        removed = clear_reports()
-        print(f"Cleared {removed} report(s).")
+        up_to = getattr(args, "up_to", None)
+        removed = clear_reports(up_to_id=up_to)
+        if up_to is not None:
+            remaining = len(load_reports())
+            print(f"Cleared {removed} report(s) up to #{up_to} ({remaining} remaining).")
+        else:
+            print(f"Cleared {removed} report(s).")
         return 0
     return 1
 
@@ -309,7 +314,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_rep_note = rep_sub.add_parser("note", help="Attach a note to the latest (or specified) report")
     p_rep_note.add_argument("text", nargs="+", help="Note text")
     p_rep_note.add_argument("--id", type=int, default=None, help="Report ID (defaults to latest)")
-    rep_sub.add_parser("clear", help="Delete all saved issue reports")
+    p_rep_clear = rep_sub.add_parser("clear", help="Delete saved issue reports (all, or --up-to ID)")
+    p_rep_clear.add_argument(
+        "--up-to",
+        type=int,
+        default=None,
+        help="Only remove reports with ID <= this value (preserves newer reports)",
+    )
 
     p_ign = sub.add_parser("ignore", help="Never auto-switch the given word(s)")
     p_ign.add_argument("words", nargs="+", help="Word(s) to ignore")

@@ -333,15 +333,30 @@ def annotate_report(
     return chosen
 
 
-def clear_reports(path: Optional[Path] = None) -> int:
+def clear_reports(
+    path: Optional[Path] = None,
+    up_to_id: Optional[int] = None,
+) -> int:
     target = reports_path() if path is None else path
     existing = load_reports(target)
-    count = len(existing)
-    try:
-        target.unlink()
-    except FileNotFoundError:
-        pass
-    return count
+    if up_to_id is None:
+        count = len(existing)
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
+        return count
+
+    remaining = [r for r in existing if int(r.get("id", 0)) > up_to_id]
+    removed = len(existing) - len(remaining)
+    if not remaining:
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
+    elif removed > 0:
+        _write_reports_atomic(remaining, target)
+    return removed
 
 
 def format_report_summary_line(report: Dict[str, Any]) -> str:
