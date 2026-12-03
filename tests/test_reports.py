@@ -106,9 +106,10 @@ class TestIssueReporting(unittest.TestCase):
             self.assertIn("us", keep_dec["scores"])
             self.assertIn("il", keep_dec["scores"])
 
-            # Report file should be private (0o600)
-            mode = stat.S_IMODE(os.stat(rpath).st_mode)
-            self.assertEqual(mode, 0o600)
+            # Report file should be private (0o600) on POSIX systems
+            if os.name == "posix":
+                mode = stat.S_IMODE(os.stat(rpath).st_mode)
+                self.assertEqual(mode, 0o600)
 
             # Replayability: replaying captured raw events from initial_layout reproduces the output
             desktop_replay, daemon_replay = self._make_daemon(
