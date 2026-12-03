@@ -1544,13 +1544,15 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(d_ed.text, "e, e. ")
         self.assertEqual(d_ed.layout, "us")
 
-        # 7) End-to-end regressions for Reports #4–#7 ('wbeing', 'this way ou don't',
-        #    'isntantdb otkens?', and 'gh topklen is arleady given')
+        # 7) End-to-end regressions for Reports #4–#9 ('wbeing', 'this way ou don't',
+        #    'isntantdb otkens?', 'gh topklen is arleady given', 'only olately', 'lately, weh ave more')
         for phrase, expected in [
             ("without wbeing annoying", "without being annoying "),
             ("this way ou don't have to", "this way you don't have to "),
             ("need isntantdb otkens?", "need instantdb tokens?"),
             ("gh topklen is arleady given", "gh token is already given "),
+            ("added this metadata only olately", "added this metadata only lately "),
+            ("lately, weh ave more", "lately, we have more "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1565,11 +1567,12 @@ class TestDaemonPassthrough(unittest.TestCase):
             self.assertEqual(d_r.text, expected)
             self.assertEqual(d_r._uinput_held, set())
 
-        # Idle-pause live correction also handles 'wbeing', 'isntantdb', and 'topklen' without Space
+        # Idle-pause live correction also handles 'wbeing', 'isntantdb', 'topklen', and 'olately' without Space
         for typed, expected in [
             ("wbeing", "being"),
             ("isntantdb", "instantdb"),
             ("topklen", "token"),
+            ("olately", "lately"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))

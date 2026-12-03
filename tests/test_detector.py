@@ -821,6 +821,7 @@ class TestDetector(unittest.TestCase):
             ("wthat", "that"),
             ("wfrom", "from"),
             ("bthere", "there"),
+            ("olately", "lately"),
             ("isntantdb", "instantdb"),
             ("fasatpi", "fastapi"),
             ("locladb", "localdb"),
@@ -839,12 +840,27 @@ class TestDetector(unittest.TestCase):
         for safe in [
             "uinput", "cgroups", "cgroup", "qsort", "bsearch", "pkill", "pthreads", "fstring",
             "jquery", "iphone", "ebook", "zshell", "Hwhite", "Wblack", "Lyoung",
+            "xserver", "xclient", "zstream", "wstring", "wstream", "ostream", "plighting",
             "instantdb", "duckdb", "vectordb", "threejs", "nextjs", "fastapi", "localdb", "webgpu",
             "bucksaw", "ou", "OU",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
                 f"False positive typo fix on {safe!r}",
+            )
+
+        # Space-shift Tier 2: 'weh ave' -> 'we have' (while protecting real street names like 'park ave')
+        res_weh = self.det.suggest_space_shift_typo(
+            string_to_keystrokes("weh", "us"), string_to_keystrokes("ave", "us"), "us"
+        )
+        self.assertIsNotNone(res_weh)
+        self.assertEqual(res_weh.to_text, "we have")
+        for w1, w2 in [("park", "ave"), ("fifth", "ave"), ("oak", "ave"), ("the", "ave"), ("we", "ave")]:
+            self.assertIsNone(
+                self.det.suggest_space_shift_typo(
+                    string_to_keystrokes(w1, "us"), string_to_keystrokes(w2, "us"), "us"
+                ),
+                f"False positive space-shift on {w1!r} {w2!r}",
             )
 
         # Contextual lowercase 'ou' -> 'you' (never touches 'way ou', 'go ou', 'OU', 'Ou', 'ou guys')

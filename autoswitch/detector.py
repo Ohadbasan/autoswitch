@@ -2197,9 +2197,9 @@ class LanguageDetector:
                 kind = "insert"
         if picked is None and cands_ins_lead:
             # Leading adjacent-key fat-finger insertion on OOV English words (e.g. 'sexpected' -> 'expected',
-            # 'tfast' -> 'fast', 'eright' -> 'right', 'sworking' -> 'working'), gated at high Zipf & protecting
-            # C/Unix single-letter prefixes ('uinput', 'xserver', 'fgets', 'fclose', 'fstat', 'rtime', 'vcode').
-            # 0/63,875 dict FPs.
+            # 'tfast' -> 'fast', 'eright' -> 'right', 'sworking' -> 'working', 'olately' -> 'lately'),
+            # gated at high Zipf & protecting C/Unix single-letter prefixes ('uinput', 'xserver', 'fgets',
+            # 'fclose', 'fstat', 'rtime', 'vcode', 'wstring', 'zstream'). 0/73,445 dict FPs.
             picked = _pick(
                 cands_ins_lead,
                 min_z=4.8 if len(low) >= 7 else 5.0,
@@ -2216,6 +2216,21 @@ class LanguageDetector:
                     min_z_over_cur=3.0,
                     min_dlm=0.18,
                     allow_compound=False,
+                )
+            if (
+                picked is None
+                and len(low) >= 7
+                and low[0] not in _US_LEAD_NONADJ_PROTECTED
+                and low[0] != "w"
+            ):
+                picked = _pick(
+                    cands_ins_lead,
+                    min_z=4.2,
+                    min_gap=1.3,
+                    min_z_over_cur=3.0,
+                    min_dlm=0.45,
+                    allow_compound=False,
+                    min_best_lm=-2.05,
                 )
             if picked is not None:
                 kind = "insert"
@@ -2765,9 +2780,9 @@ class LanguageDetector:
         # 1) Both halves low-frequency artifacts (e.g. 'didn ot' -> 'did not', 'tha tis' -> 'that is',
         #    'thi sis' -> 'this is') where 1.8 < min(z1, z2) and max(z1, z2) <= 3.90.
         # 2) One common half + one very rare artifact (e.g. 'an dthe' -> 'and the', 'i nthe' -> 'in the',
-        #    'o fthe' -> 'of the', 't othe' -> 'to the') where max >= 4.5 and 0 < min <= 2.35.
+        #    'o fthe' -> 'of the', 't othe' -> 'to the', 'weh ave' -> 'we have') where max > 3.90 and 0 < min <= 2.35.
         is_en_tier1 = lang == "en" and min(z1, z2) > 1.8 and max(z1, z2) <= 3.90
-        is_en_tier2 = lang == "en" and max(z1, z2) >= 4.5 and 0.0 < min(z1, z2) <= 2.35
+        is_en_tier2 = lang == "en" and max(z1, z2) > 3.90 and 0.0 < min(z1, z2) <= 2.35
         can_shift = min(z1, z2) <= 1.8 or is_en_tier1 or is_en_tier2
         if not can_shift and min(z1, z2) > 2.85:
             return None
@@ -2802,7 +2817,7 @@ class LanguageDetector:
                 if min(za, zb) < 5.7 or dz < 5.2 or dlm < 1.00:
                     continue
             elif is_en_tier2:
-                if min(za, zb) < 6.4 or dz < 5.5 or dlm < 2.00:
+                if min(za, zb) < 6.4 or dz < 5.5 or dlm < 1.85:
                     continue
             else:
                 if dz < 3.5:
