@@ -570,6 +570,14 @@ class TestDetector(unittest.TestCase):
             ("didn", "t", "us", "didn't"),
             ("shouldn", "t", "us", "shouldn't"),
             ("Can", "t", "us", "Can't"),
+            ("a", "nother", "us", "another"),
+            ("A", "nother", "us", "Another"),
+            ("to", "gether", "us", "together"),
+            ("be", "tween", "us", "between"),
+            ("a", "lmost", "us", "almost"),
+            ("a", "gainst", "us", "against"),
+            ("rep", "ort", "us", "report"),
+            ("pro", "blem", "us", "problem"),
             ("שלו", "םעולם", "il", "שלום עולם"),
             ("לגמר", "ינכון", "il", "לגמרי נכון"),
         ]
@@ -587,6 +595,16 @@ class TestDetector(unittest.TestCase):
             ("hi", "uriva", "us"),
             ("use", "npx", "us"),
             ("hello", "world", "us"),
+            ("a", "lot", "us"),
+            ("a", "part", "us"),
+            ("a", "round", "us"),
+            ("a", "way", "us"),
+            ("a", "gent", "us"),
+            ("in", "to", "us"),
+            ("with", "out", "us"),
+            ("some", "one", "us"),
+            ("re", "port", "us"),
+            ("fo", "r", "us"),
         ]:
             k1 = string_to_keystrokes(w1, lay)
             k2 = string_to_keystrokes(w2, lay)
@@ -677,6 +695,15 @@ class TestDetector(unittest.TestCase):
             ("amd", "the", "and the", True),
             ("amd", "i", "and i", True),
             ("amd", "when", "and when", True),
+            ("som", "now", "so now", True),
+            ("som", "i", "so i", True),
+            ("som", "we", "so we", True),
+            ("som", "more", "some more", True),
+            ("som", "of", "some of", True),
+            ("for", "yu", "you", False),
+            ("thank", "yu", "you", False),
+            ("yu", "can", "you can", True),
+            ("yu", "know", "you know", True),
         ]
         for w1, w2, expected, exp_replaces_prev in ctx_fix:
             k1 = string_to_keystrokes(w1, "us")
@@ -692,6 +719,9 @@ class TestDetector(unittest.TestCase):
             ("amd", "ryzen"),
             ("amd", "also"),
             ("AMD", "the"),
+            ("SOM", "now"),
+            ("for", "Yu"),
+            ("Yu", "can"),
             ("hello", "world"),
         ]:
             k1 = string_to_keystrokes(w1, "us")

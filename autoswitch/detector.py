@@ -138,6 +138,20 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "of",
         ),
     ),
+    # Lowercase 'yu' in unambiguous English contexts -> 'you' (never touches capitalized surname 'Yu')
+    "yu": (
+        (
+            frozenset({
+                "for", "thank", "thanks", "do", "did", "can", "could", "would",
+                "should", "will", "are", "were", "if", "when", "so", "hope",
+                "see", "tell", "give", "send", "help", "miss", "love", "hate",
+                "ask", "asked", "told", "gave", "sent", "with", "about", "to",
+                "before", "after", "how", "why", "what", "where", "who",
+                "unless", "until", "because",
+            }),
+            "you",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -175,6 +189,40 @@ _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
                 "then", "there", "here", "not", "what", "how", "why", "where",
             }),
             "and",
+        ),
+    ),
+    # 'som' = ambiguous 'so' vs 'some'; disambiguated by the following word
+    "som": (
+        (
+            frozenset({
+                "now", "i", "we", "you", "they", "he", "she", "it", "it's",
+                "that", "if", "when", "while", "let's", "far", "much", "many",
+                "good", "fast", "well", "basically", "please", "just", "yeah",
+                "yes", "no", "don't", "didn't", "can't", "won't", "maybe",
+                "hopefully", "probably",
+            }),
+            "so",
+        ),
+        (
+            frozenset({
+                "of", "more", "other", "others", "people", "things", "stuff",
+                "time", "times", "way", "ways", "kind", "sort", "work", "code",
+                "bugs", "issues", "reports", "tests", "examples",
+            }),
+            "some",
+        ),
+    ),
+    # Lowercase 'yu' before unambiguous English verbs/auxiliaries -> 'you'
+    "yu": (
+        (
+            frozenset({
+                "can", "could", "would", "should", "will", "are", "were",
+                "have", "had", "do", "did", "don't", "didn't", "can't", "won't",
+                "want", "need", "know", "think", "see", "get", "got", "like",
+                "just", "guys", "all", "still", "also", "mean", "say", "said",
+                "try", "tried",
+            }),
+            "you",
         ),
     ),
 }
@@ -2448,7 +2496,12 @@ class LanguageDetector:
         if w1.startswith("-") or w2.startswith("-"):
             return None
         if layout == "us":
-            if _is_camel_case(w1) or _is_camel_case(w2) or w1.isupper() or w2.isupper():
+            if (
+                _is_camel_case(w1)
+                or _is_camel_case(w2)
+                or (len(w1) >= 2 and w1.isupper())
+                or (len(w2) >= 2 and w2.isupper())
+            ):
                 return None
 
         lang = LAYOUT_TO_LANG[layout]
@@ -2520,7 +2573,8 @@ class LanguageDetector:
         #    'o fthe' -> 'of the', 't othe' -> 'to the') where max >= 4.5 and 0 < min <= 2.35.
         is_en_tier1 = lang == "en" and min(z1, z2) > 1.8 and max(z1, z2) <= 3.90
         is_en_tier2 = lang == "en" and max(z1, z2) >= 4.5 and 0.0 < min(z1, z2) <= 2.35
-        if min(z1, z2) > 1.8 and not (is_en_tier1 or is_en_tier2):
+        can_shift = min(z1, z2) <= 1.8 or is_en_tier1 or is_en_tier2
+        if not can_shift and min(z1, z2) > 2.85:
             return None
         if z1 == 0.0 and _compound_zipf(l1, lang) >= 3.5:
             return None
@@ -2528,10 +2582,11 @@ class LanguageDetector:
             return None
 
         cands: List[Tuple[str, str]] = []
-        if len(l2) >= 2:
-            cands.append((l1 + l2[0], l2[1:]))
-        if len(l1) >= 2:
-            cands.append((l1[:-1], l1[-1] + l2))
+        if can_shift:
+            if len(l2) >= 2:
+                cands.append((l1 + l2[0], l2[1:]))
+            if len(l1) >= 2:
+                cands.append((l1[:-1], l1[-1] + l2))
 
         lm = self._lms[layout]
         base_lm = lm.mean_log_prob(l1) + lm.mean_log_prob(l2)
@@ -2570,6 +2625,42 @@ class LanguageDetector:
                 best = (score, a, b, za, zb, dlm)
 
         if best is None:
+            # Accidental extra space splitting a single common word where one half is clearly
+            # not a standalone word (e.g. 'a nother' -> 'another', 'to gether' -> 'together',
+            # 'be tween' -> 'between', 'rep ort' -> 'report', 'a lmost' -> 'almost').
+            merged = l1 + l2
+            if (
+                len(merged) >= 5
+                and merged not in self.ignore_words
+                and _is_clean_script_token(merged, lang)
+            ):
+                zm = _single_token_zipf(merged, lang)
+                min_z = min(z1, z2)
+                ok_merge = (
+                    (min_z <= 2.40 and zm >= 4.8 and (len(l2) >= 2 or z1 <= 2.0))
+                    or (lang == "en" and l1 == "a" and z2 <= 2.70 and zm >= 4.8)
+                    or (
+                        lang == "en"
+                        and len(l1) >= 2
+                        and len(l2) >= 2
+                        and min_z <= 2.85
+                        and zm >= 5.5
+                        and (zm - min_z) >= 2.8
+                    )
+                )
+                if ok_merge:
+                    fixed_m = lead1 + ((merged[0].upper() + merged[1:]) if is_cap1 else merged) + trail2
+                    mk = string_to_keystrokes(fixed_m, layout)
+                    if mk:
+                        return TypoDecision(
+                            layout=layout,
+                            from_text=f"{w1} {w2}",
+                            to_text=fixed_m,
+                            keys=mk,
+                            kind="space",
+                            reason=f"typo:space(merge, z:{z1:.1f}+{z2:.1f}->{zm:.1f})",
+                            to_zipf=zm,
+                        )
             return None
 
         _, a, b, za, zb, dlm = best
@@ -2826,6 +2917,8 @@ class LanguageDetector:
             l2 in _EN_CTX_AFTER_PREV
             and w2.lower() not in self.ignore_words
             and l2 not in self.ignore_words
+            # Never touch capitalized surname 'Yu' / 'YU'
+            and (l2 != "yu" or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
@@ -2857,8 +2950,8 @@ class LanguageDetector:
             and l1 not in self.ignore_words
             and not w1.isupper()
             and not _is_camel_case(w1)
-            # Never touch capitalized 'Amd' / 'AMD'
-            and (l1 != "amd" or c1.islower())
+            # Never touch capitalized 'Amd' / 'AMD' or surname 'Yu' / 'YU'
+            and (l1 not in ("amd", "yu") or c1.islower())
             and (c1.islower() or (len(c1) >= 2 and c1[0].isupper() and c1[1:].islower()))
             # Skip if w1 ends with sentence-ending punctuation (separate clauses)
             and not w1.endswith((".", "!", "?", ";", ":"))
