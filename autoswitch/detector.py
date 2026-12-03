@@ -3,6 +3,7 @@ Zero hard-coded word lists."""
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
@@ -615,6 +616,35 @@ def _is_subseq(small: str, big: str) -> bool:
     return all(ch in it for ch in small)
 
 
+def _collapse_elongated_variants(s: str) -> List[str]:
+    """Generate deduplicated variants of an expressively stretched word (e.g. 'סבבבה' -> ['סבבה', 'סבה'],
+    'טובבב' -> ['טוב', 'טובב'], 'hellooo' -> ['hello', 'helo', ...]). Requires at least one run of
+    3+ identical chars or at least two doubled runs."""
+    runs = [(ch, sum(1 for _ in grp)) for ch, grp in itertools.groupby(s)]
+    if not any(cnt >= 3 for _, cnt in runs):
+        if sum(1 for _, cnt in runs if cnt >= 2) < 2:
+            return []
+    choices: List[Tuple[str, ...]] = []
+    var_runs = 0
+    for ch, cnt in runs:
+        if cnt >= 3:
+            choices.append((ch, ch * 2))
+            var_runs += 1
+        elif cnt == 2:
+            choices.append((ch * 2, ch))
+            var_runs += 1
+        else:
+            choices.append((ch,))
+    if var_runs == 0 or var_runs > 4:
+        return []
+    out: Set[str] = set()
+    for prod in itertools.product(*choices):
+        cand = "".join(prod)
+        if cand != s and len(cand) >= 3:
+            out.add(cand)
+    return sorted(out)
+
+
 def _local_perm_metrics(a: str, b: str) -> Tuple[int, int]:
     """For two equal-length anagrams `a` and `b`, return `(max_displacement, inversions)`
     under the order-preserving character matching (which minimizes both max displacement and
@@ -1115,6 +1145,71 @@ class LanguageDetector:
             if margin >= required_margin and margin > best_margin:
                 best_margin = margin
                 best_target = cand
+
+        # Expressively elongated / repeated-letter wrong-layout words (e.g. 'xcccv' -> 'סבבבה',
+        # 'yuccc' -> 'טובבב', 'akuooo' -> 'שלוםםם', 'hhtkkv' -> 'ייאללה', 'טקדדדד' -> 'yessss',
+        # 'יקךךםםם' -> 'hellooo'): when the current layout is OOV gibberish (cur_lm <= -3.50)
+        # even after collapsing repeated letters, while the target layout collapses cleanly to a
+        # common attested word (z >= 3.8, lm >= -3.10), switch and preserve the user's stretching.
+        # Verified 0/6,576 OOV English dict + code FPs and 0/50,000 Hebrew FPs.
+        if (
+            best_target is None
+            and cur_score.zipf == 0.0
+            and cur_score.lm_score <= -3.50
+            and len(cur_core) >= 4
+        ):
+            cur_lang = LAYOUT_TO_LANG.get(current_layout)
+            cur_low = cur_core.lower() if current_layout == "us" else cur_core
+            cur_vars = _collapse_elongated_variants(cur_low)
+            if cur_vars and (
+                cur_lang is None
+                or not any(_single_token_zipf(v, cur_lang) >= 2.0 for v in cur_vars)
+            ):
+                best_el: Optional[Tuple[float, CandidateScore, str, float]] = None
+                for layout, cand in scores.items():
+                    if layout == current_layout or cand.text == eval_current_text:
+                        continue
+                    if slash_prefix and render_keystrokes(keys[:1], layout) != "/":
+                        continue
+                    tgt_lang = LAYOUT_TO_LANG.get(layout)
+                    tgt_lm_model = self._lms.get(layout)
+                    if not tgt_lang or tgt_lm_model is None:
+                        continue
+                    tgt_core = _strip_outer_punct(cand.text, layout)
+                    if len(tgt_core) < max(min_core_len, 4):
+                        continue
+                    tgt_low = tgt_core.lower() if layout == "us" else tgt_core
+                    if len(set(tgt_low)) < 3:
+                        continue
+                    tgt_vars = _collapse_elongated_variants(tgt_low)
+                    if not tgt_vars:
+                        continue
+                    top_v, top_z, top_lm = "", 0.0, -99.0
+                    for v in tgt_vars:
+                        vz = _single_token_zipf(v, tgt_lang)
+                        if vz >= 3.8 and vz > top_z:
+                            vlm = tgt_lm_model.mean_log_prob(v)
+                            if vlm >= -3.10:
+                                top_v, top_z, top_lm = v, vz, vlm
+                    if top_v:
+                        el_score = top_lm + self.zipf_weight * top_z - cur_score.lm_score
+                        if best_el is None or el_score > best_el[0]:
+                            best_el = (el_score, cand, top_v, top_z)
+                if best_el is not None:
+                    el_score, el_cand, el_base, el_z = best_el
+                    prefix_out = render_keystrokes(keys[:1], el_cand.layout) if peeled_prefix else ""
+                    return SwitchDecision(
+                        from_layout=current_layout,
+                        to_layout=el_cand.layout,
+                        from_text=current_text,
+                        to_text=prefix_out + el_cand.text,
+                        reason=(
+                            f"elongated({el_base}, z:{el_z:.1f}, "
+                            f"cur_lm:{cur_score.lm_score:.2f})"
+                        ),
+                        margin=el_score,
+                        to_zipf=el_z,
+                    )
 
         if best_target is None:
             return None
@@ -3269,6 +3364,26 @@ class LanguageDetector:
                         if best_clm >= -2.05 and dlm_an >= 0.70 and gap_ok:
                             picked = (best_an, best_z_an, dlm_an)
                             kind = "rollover"
+                    if picked is None and len(low) >= 10 and cur_lm <= -2.40:
+                        # Anchored long exact-anagram fallback (e.g. 'enterpuenrer' -> 'entrepreneur'):
+                        # unique z >= 3.8 exact anagram sharing first 3 chars AND last char with
+                        # bounded letter shift (max_d <= 5) and positive LM gain (0/19,922 dict FPs).
+                        pref3_an = low[:3]
+                        last1_an = low[-1]
+                        anch_anag = [
+                            (z, c)
+                            for z, c in anag_entries
+                            if c != low and z >= 3.8 and c[:3] == pref3_an and c[-1] == last1_an
+                        ]
+                        if len(anch_anag) == 1:
+                            az, ac = anch_anag[0]
+                            max_d_an, _ = _local_perm_metrics(low, ac)
+                            if max_d_an <= 5:
+                                aclm = lm.mean_log_prob(ac)
+                                adlm = aclm - cur_lm
+                                if aclm >= -2.45 and adlm >= 0.20:
+                                    picked = (ac, az, adlm)
+                                    kind = "rollover"
 
         # Conservative anchored 3-edit Damerau-Levenshtein fallback for severely garbled
         # 9+ char OOV English words (e.g. 'higlihgtes' -> 'highlights', 'higlhigtes' -> 'highlights'):

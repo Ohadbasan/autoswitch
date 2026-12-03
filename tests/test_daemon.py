@@ -1583,6 +1583,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com "),
             ("says withdrawas are paused", "says withdrawals are paused "),
             ("plz donj't update me per pr, just higlihgtes", "plz don't update me per pr, just highlights "),
+            ("i'm an enterpuenrer", "i'm an entrepreneur "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1614,6 +1615,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("meail", "email"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("higlihgtes", "highlights"),
+            ("enterpuenrer", "entrepreneur"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))
@@ -1635,6 +1637,15 @@ class TestDaemonPassthrough(unittest.TestCase):
             dm_he.process_events(_tap_keystrokes(d_he, string_to_keystrokes(w, "il"), trailing_space=True))
         self.assertEqual(d_he.text, "זה גם מתקן אני רואה שהמצב ")
         self.assertEqual(d_he.layout, "il")
+
+        # Elongated wrong-layout word with back-correction: 'tv xcccv ' -> 'אה סבבבה '
+        d_el, dm_el = self._make_daemon("us")
+        dm_el.process_events(
+            _tap_keystrokes(d_el, string_to_keystrokes("tv", "us"), trailing_space=True)
+            + _tap_keystrokes(d_el, string_to_keystrokes("xcccv", "us"), trailing_space=True)
+        )
+        self.assertEqual(d_el.text, "אה סבבבה ")
+        self.assertEqual(d_el.layout, "il")
 
         # Poisoned buffer after Backspace must NEVER unpoison mid-word (Report #18 regression:
         # typing 'hjere' starting <0.45s after BS must stay poisoned through the whole word

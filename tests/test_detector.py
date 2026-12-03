@@ -1004,6 +1004,7 @@ class TestDetector(unittest.TestCase):
             ("withdrawas", "withdrawals"),
             ("higlihgtes", "highlights"),
             ("higlhigtes", "highlights"),
+            ("enterpuenrer", "entrepreneur"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1070,6 +1071,7 @@ class TestDetector(unittest.TestCase):
             "zurich", "england", "alines", "ginat", "odr", "okr", "Mty", "MTY", "uman",
             "Seea", "oura", "alice@gmail.com", "user@example.com", "kreaken",
             "factotums", "highlanders", "higlihgte", "replensiihes",
+            "misdealing", "conservation", "conversation",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1104,6 +1106,27 @@ class TestDetector(unittest.TestCase):
                 string_to_keystrokes("חלון", "il"), string_to_keystrokes("ראוה", "il"), "il"
             )
         )
+
+        # Elongated / expressively stretched wrong-layout words ('xcccv' -> 'סבבבה', 'טקדדדד' -> 'yessss')
+        for cur_lay, tgt_lay, typed_word, expected_word in [
+            ("us", "il", "xcccv", "סבבבה"),
+            ("us", "il", "xccccv", "סבבבבה"),
+            ("us", "il", "yuccc", "טובבב"),
+            ("us", "il", "akuooo", "שלוםםם"),
+            ("us", "il", "hhtkkv", "ייאללה"),
+            ("il", "us", "טקדדדד", "yessss"),
+            ("il", "us", "יקךךםםם", "hellooo"),
+            ("il", "us", "פךקשששדק", "pleaaase"),
+        ]:
+            dec_el = self.det.detect(string_to_keystrokes(typed_word, cur_lay), cur_lay, ["us", "il"], context_words=1)
+            self.assertIsNotNone(dec_el, f"Expected elongated switch for {typed_word!r} -> {expected_word!r}")
+            self.assertEqual(dec_el.to_layout, tgt_lay)
+            self.assertEqual(dec_el.to_text, expected_word)
+        for safe_el in ["yessss", "noooo", "hellooo", "xxx", "zzz", "errcode", "llvmlib", "ccache", "soooo"]:
+            self.assertIsNone(
+                self.det.detect(string_to_keystrokes(safe_el, "us"), "us", ["us", "il"]),
+                f"False positive elongated switch on {safe_el!r}",
+            )
 
 
 if __name__ == "__main__":
