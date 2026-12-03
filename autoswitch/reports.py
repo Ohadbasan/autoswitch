@@ -248,7 +248,16 @@ def _build_summary(
         ft = last["from_text"]
         tt = last["to_text"]
         reason = last["reason"]
-        if kind in ("switch", "mid_word_switch", "typo_fix", "hebrew_comma", "double_space_fix", "shortcut_switch"):
+        if kind in (
+            "switch",
+            "mid_word_switch",
+            "idle_switch",
+            "typo_fix",
+            "idle_typo_fix",
+            "hebrew_comma",
+            "double_space_fix",
+            "shortcut_switch",
+        ):
             arrow = f"{fl}->{tl}" if fl != tl else fl
             return f"[{arrow}] {ft!r} -> {tt!r} ({kind}: {reason})"
         if kind == "keep":

@@ -126,6 +126,8 @@ class TestDetector(unittest.TestCase):
             "cd", "ls", "rm", "cp", "mv", "ps", "vi", "su", "py", "js", "ts",
             "id", "ip", "db", "ui", "ux", "ai", "ml", "os", "io", "pr", "ci",
             "px", "ms", "kb", "mb", "gb", "gg", "ez", "op",
+            # 1-letter + comma/dot English edit fragments / list items (never false-switch to 'קת'/'קץ'/'שת')
+            "e,", "e.", "a,", "c,", "d,", "g,", "g.", "n,", "r.", "s,", "t.",
             # Code, CLI, URLs, numbers, camelCase, gibberish
             "csv", "env",
             "elad", "elad:", "itay", "erel", "liad", "ginat", "ruti",

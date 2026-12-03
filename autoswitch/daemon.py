@@ -178,9 +178,11 @@ class AutoSwitchDaemon:
         self._held_keys: Set[int] = set()
         self._word_buf: List[KeyStroke] = []
         self._word_mid_switched = False
+        self._word_idle_corrected = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
         self._last_bs_time = 0.0
+        self._last_key_time = 0.0
         self._just_selected_all = False
 
         # Customizable keyboard toggle & issue-capture hotkey state
@@ -276,6 +278,7 @@ class AutoSwitchDaemon:
     def _clear_buffer(self, clear_history: bool = True) -> None:
         self._word_buf.clear()
         self._word_mid_switched = False
+        self._word_idle_corrected = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
         self._just_selected_all = False
@@ -403,6 +406,23 @@ class AutoSwitchDaemon:
         if held_mods:
             time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
         self.vkbd.press(trigger.code)
+        return True
+
+    def _perform_idle_typo_replace_passthrough(
+        self,
+        delete_count: int,
+        new_keys: List[KeyStroke],
+    ) -> bool:
+        """Pass-through idle-pause typo replacement (no trigger key yet)."""
+        if self.vkbd is None:
+            return False
+        if hasattr(self.vkbd, "release_all_held"):
+            self.vkbd.release_all_held()
+        settle_s = max(0.0, min(self.config.pre_delete_settle_ms, 10.0) / 1000.0)
+        if settle_s > 0:
+            time.sleep(settle_s)
+        self.vkbd.send_backspaces(delete_count)
+        self.vkbd.replay_keystrokes(new_keys)
         return True
 
     def _perform_typo_replace_passive(
@@ -622,6 +642,255 @@ class AutoSwitchDaemon:
                 }
             )
         return True
+
+    def _try_idle_correction(self, now: Optional[float] = None) -> bool:
+        """After a brief typing pause (~350ms) with no keys held in pass-through mode,
+        apply high-confidence layout switches or already-passed typos without waiting for Space."""
+        idle_ms = self.config.idle_correction_ms
+        if (
+            idle_ms <= 0
+            or not self._passthrough
+            or not self.enabled
+            or self._buf_poisoned
+            or self._word_idle_corrected
+            or len(self._word_buf) < 2
+            or self._held_keys
+            or self._held_mods
+            or self._held_shift
+            or self.monitor.is_capslock_on()
+        ):
+            return False
+
+        now_ts = time.monotonic() if now is None else now
+        if self._last_key_time <= 0.0 or (now_ts - self._last_key_time) < (idle_ms / 1000.0):
+            return False
+        # Never fight the user right after manual Backspace or cursor editing
+        if self._last_bs_time > 0.0 and (now_ts - self._last_bs_time) < 1.2:
+            self._word_idle_corrected = True
+            return False
+        if self._cursor_edited_at > 0.0 and (now_ts - self._cursor_edited_at) < 1.2:
+            self._word_idle_corrected = True
+            return False
+
+        # Run at most once per typing pause
+        self._word_idle_corrected = True
+
+        current_layout = self.layout_mgr.get_current_layout()
+        if not current_layout:
+            return False
+
+        keys = list(self._word_buf)
+        rendered = render_keystrokes(keys, current_layout)
+        if not rendered:
+            return False
+
+        is_prefix = self.detector.is_known_prefix(keys, current_layout)
+
+        gnome_sources = self.layout_mgr.get_sources()
+        available = [l for l in gnome_sources if l in self.config.layouts]
+        prior_chain = list(self._word_chain)
+        context_words = self._count_context_words(prior_chain, current_layout, available, now_ts)
+
+        # 1) Wrong-layout word sitting at end of input (e.g. 'cuer' -> 'בוקר', 'גקנוע' -> 'debug')
+        #    Never rewrite a prefix of a real word in the current language while the user may be thinking.
+        if not self._word_mid_switched and not is_prefix:
+            decision = self.detector.detect(
+                keys, current_layout, available, context_words=context_words
+            )
+            if decision is not None:
+                prefix_words = self._collect_back_correct_prefixes(
+                    prior_chain, decision.from_layout, decision.to_layout, now_ts
+                )
+                replay_keys: List[KeyStroke] = []
+                delete_count = len(keys)
+                from_parts: List[str] = []
+                to_parts: List[str] = []
+                for pw in prefix_words:
+                    replay_keys.extend(pw.keys)
+                    delete_count += len(pw.keys)
+                    if pw.trigger is not None:
+                        replay_keys.append(pw.trigger)
+                        delete_count += 1
+                    from_parts.append(pw.text)
+                    to_parts.append(render_keystrokes(pw.keys, decision.to_layout))
+
+                replay_keys.extend(keys)
+                from_parts.append(decision.from_text)
+                to_parts.append(decision.to_text)
+                from_text = " ".join(from_parts)
+                to_text = " ".join(to_parts)
+
+                self._word_chain.clear()
+                log.info(
+                    "Idle switch [%s -> %s] (%s): %r -> %r",
+                    decision.from_layout,
+                    decision.to_layout,
+                    decision.reason,
+                    from_text,
+                    to_text,
+                )
+                ok = self._perform_mid_word_replace_passthrough(
+                    delete_count, replay_keys, decision.to_layout
+                )
+                self._word_buf = list(keys)
+                self._word_mid_switched = True
+                self._flight_recorder.record_decision(
+                    "idle_switch",
+                    decision.from_layout,
+                    decision.to_layout,
+                    from_text,
+                    to_text,
+                    decision.reason,
+                    context_words=context_words,
+                    word_keys=keys,
+                    extra={
+                        "ok": ok,
+                        "delete_count": delete_count,
+                        "prefix_words": [pw.text for pw in prefix_words],
+                        "to_zipf": decision.to_zipf,
+                        "margin": decision.margin,
+                    },
+                )
+                if ok:
+                    self._last_observed_layout = decision.to_layout
+                    if decision.from_layout == "il" or decision.to_layout == "il":
+                        self._last_il_time = now_ts
+                    self._switch_count += 1
+                    self._recent_switches.appendleft(
+                        {
+                            "time": time.strftime("%H:%M:%S"),
+                            "from": decision.from_layout,
+                            "to": decision.to_layout,
+                            "from_text": from_text,
+                            "to_text": to_text,
+                            "reason": f"idle:{decision.reason}",
+                        }
+                    )
+                return ok
+
+        # 2) Already-passed minor typo or accidental space split (e.g. 'toekn' -> 'token',
+        #    'sisue' -> 'issue', "let;'s" -> "let's", 'a nother' -> 'another')
+        if not self.config.minor_typo_correction:
+            return False
+
+        typo = (
+            None
+            if is_prefix
+            else self.detector.suggest_minor_typo(
+                keys,
+                current_layout,
+                open_single_quote=self._open_single_quote,
+            )
+        )
+        delete_typo_count = len(keys)
+        replaced_prev_word = False
+
+        if typo is not None:
+            # Only apply mid-pause single-word typos where the user already typed past the error
+            # (same final char, not an omission or trailing double-letter like 'congressionall',
+            # and solid target frequency for short words so rare name prefixes stay untouched).
+            min_idle_z = 3.8 if len(rendered) <= 6 else 3.5
+            if (
+                not typo.to_text
+                or typo.to_text[-1].lower() != rendered[-1].lower()
+                or typo.kind in ("omit", "case")
+                or typo.to_zipf < min_idle_z
+                or (
+                    typo.kind == "repeat"
+                    and len(rendered) >= 2
+                    and rendered[-1].lower() == rendered[-2].lower()
+                )
+            ):
+                typo = None
+
+        if (
+            typo is None
+            and prior_chain
+            and prior_chain[-1].layout == current_layout
+            and prior_chain[-1].trigger is not None
+            and prior_chain[-1].trigger.code == KEY_SPACE
+            and (now_ts - prior_chain[-1].timestamp) <= 6.0
+        ):
+            prev_w = prior_chain[-1]
+            if not any(ks.code == KEY_SPACE for ks in prev_w.keys):
+                space_typo = self.detector.suggest_space_shift_typo(
+                    prev_w.keys, keys, current_layout
+                )
+                if (
+                    space_typo is not None
+                    and space_typo.to_text
+                    and space_typo.to_text[-1].lower() == rendered[-1].lower()
+                ):
+                    typo = space_typo
+                    delete_typo_count = len(prev_w.keys) + 1 + len(keys)
+                    replaced_prev_word = True
+
+        if typo is None or self._is_typo_blocked_by_user(current_layout, typo.from_text, now_ts):
+            return False
+
+        log.info(
+            "Idle typo fix [%s] (%s): %r -> %r",
+            current_layout,
+            typo.reason,
+            typo.from_text,
+            typo.to_text,
+        )
+        ok_t = self._perform_idle_typo_replace_passthrough(delete_typo_count, typo.keys)
+        self._flight_recorder.record_decision(
+            "idle_typo_fix",
+            current_layout,
+            current_layout,
+            typo.from_text,
+            typo.to_text,
+            typo.reason,
+            context_words=context_words,
+            word_keys=keys,
+            extra={
+                "kind": typo.kind,
+                "ok": ok_t,
+                "to_zipf": typo.to_zipf,
+                "replaced_prev_word": replaced_prev_word,
+            },
+        )
+        if ok_t:
+            self._switch_count += 1
+            if replaced_prev_word and self._word_chain:
+                self._word_chain.pop()
+            # Keep _word_buf aligned with the final word on screen (split on Space if space-shift)
+            sp_idx = -1
+            for i, ks in enumerate(typo.keys):
+                if ks.code == KEY_SPACE:
+                    sp_idx = i
+            if sp_idx >= 0:
+                first_keys = list(typo.keys[:sp_idx])
+                tail_keys = list(typo.keys[sp_idx + 1 :])
+                first_completed = CompletedWord(
+                    keys=first_keys,
+                    trigger=KeyStroke(KEY_SPACE, False),
+                    layout=current_layout,
+                    text=render_keystrokes(first_keys, current_layout),
+                    timestamp=now_ts,
+                    back_correctable=False,
+                )
+                self._last_completed = first_completed
+                self._word_chain.append(first_completed)
+                self._word_buf = tail_keys
+            else:
+                self._word_buf = list(typo.keys)
+            self._recent_switches.appendleft(
+                {
+                    "time": time.strftime("%H:%M:%S"),
+                    "from": current_layout,
+                    "to": current_layout,
+                    "from_text": typo.from_text,
+                    "to_text": typo.to_text,
+                    "reason": f"idle:{typo.reason}",
+                }
+            )
+            t_lay, t_norm = _typo_suppression_key(current_layout, typo.from_text)
+            self._pending_typo_undo = (t_lay, t_norm, now_ts, 0, True)
+            self._recent_typo_fixes.append((t_lay, t_norm, now_ts))
+        return ok_t
 
     def _maybe_switch_for_shortcut(self, code: int) -> None:
         """In pass-through mode, if the user presses a Ctrl/Alt letter shortcut (like Ctrl+x
@@ -1071,6 +1340,7 @@ class AutoSwitchDaemon:
         prior_chain = list(self._word_chain)
         self._word_buf.clear()
         self._word_mid_switched = False
+        self._word_idle_corrected = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
         self._just_selected_all = False
@@ -1907,6 +2177,7 @@ class AutoSwitchDaemon:
     ) -> None:
         code = ev.code
         val = ev.value
+        self._last_key_time = time.monotonic()
         self._update_key_state(ev)
 
         if (
@@ -2208,6 +2479,7 @@ class AutoSwitchDaemon:
                     return
                 self._forward(code, val)
                 self._word_buf.append(ks)
+                self._word_idle_corrected = False
             else:
                 self._forward(code, val)
                 if not self._buf_poisoned:
@@ -2370,9 +2642,35 @@ class AutoSwitchDaemon:
         try:
             while self.running:
                 extra = [self._ipc_sock.fileno()] if self._ipc_sock else []
-                events, ready_extra = self.monitor.poll(extra_fds=extra, timeout=poll_timeout)
+                wait_timeout = poll_timeout
+                idle_ms = self.config.idle_correction_ms
+                if (
+                    idle_ms > 0
+                    and self._passthrough
+                    and self.enabled
+                    and not self._buf_poisoned
+                    and not self._word_idle_corrected
+                    and len(self._word_buf) >= 2
+                    and not self._held_keys
+                    and not self._held_mods
+                    and not self._held_shift
+                    and self._last_key_time > 0.0
+                ):
+                    remaining_s = (idle_ms / 1000.0) - (time.monotonic() - self._last_key_time)
+                    if remaining_s <= 0.0:
+                        self._try_idle_correction()
+                    else:
+                        wait_timeout = min(poll_timeout, max(0.02, remaining_s))
+                events, ready_extra = self.monitor.poll(extra_fds=extra, timeout=wait_timeout)
                 if events:
                     self.process_events(events)
+                elif (
+                    idle_ms > 0
+                    and self._passthrough
+                    and not self._word_idle_corrected
+                    and len(self._word_buf) >= 2
+                ):
+                    self._try_idle_correction()
                 if ready_extra:
                     self._handle_ipc()
                 if self._tray is not None:

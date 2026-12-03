@@ -1472,6 +1472,78 @@ class TestDaemonPassthrough(unittest.TestCase):
         daemon3.process_events(evs3)
         self.assertEqual(desktop3.text, "hello  world ")
 
+    def test_idle_pause_live_correction_and_safety(self) -> None:
+        """After a brief ~350ms pause with no Space yet, pass-through mode fixes obvious
+        already-passed typos ('toekn', 'sisue', "let;'s", 'a nother') and non-prefix wrong-layout
+        words ('cuer' -> 'בוקר', 'גקנוע' -> 'debug'), while never touching valid prefixes,
+        names ('valevs'), omissions ('recod', 'uninstal'), or active Backspace editing."""
+        # 1) 'toekn' fixes on idle pause without Space, and typing 's ' afterward gives 'tokens '
+        desktop, daemon = self._make_daemon("us")
+        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("toekn", "us"), trailing_space=False))
+        self.assertEqual(desktop.text, "toekn")
+        self.assertTrue(daemon._try_idle_correction(now=daemon._last_key_time + 0.40))
+        self.assertEqual(desktop.text, "token")
+        # Continuing the word with 's ' works seamlessly
+        daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("s", "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "tokens ")
+
+        # 2) More typos + accidental space split fixed on idle pause without waiting for Space
+        for typed, expected in [
+            ("sisue", "issue"),
+            ("let;'s", "let's"),
+            ("a nother", "another"),
+            ("fo ryou", "for you"),
+        ]:
+            d_i, dm_i = self._make_daemon("us")
+            words = typed.split(" ")
+            evs = []
+            for idx, w in enumerate(words):
+                evs += _tap_keystrokes(d_i, string_to_keystrokes(w, "us"), trailing_space=(idx < len(words) - 1))
+            dm_i.process_events(evs)
+            self.assertTrue(
+                dm_i._try_idle_correction(now=dm_i._last_key_time + 0.40),
+                f"Expected idle typo fix for {typed!r}",
+            )
+            self.assertEqual(d_i.text, expected)
+
+        # 3) Non-prefix wrong-layout words switch on idle pause without Space ('cuer' -> 'בוקר', 'גקנוע' -> 'debug')
+        d_he, dm_he = self._make_daemon("us")
+        dm_he.process_events(_tap_keystrokes(d_he, string_to_keystrokes("בוקר", "il"), trailing_space=False))
+        self.assertEqual(d_he.text, "cuer")
+        self.assertTrue(dm_he._try_idle_correction(now=dm_he._last_key_time + 0.40))
+        self.assertEqual(d_he.text, "בוקר")
+        self.assertEqual(d_he.layout, "il")
+
+        d_en, dm_en = self._make_daemon("il")
+        dm_en.process_events(_tap_keystrokes(d_en, string_to_keystrokes("debug", "us"), trailing_space=False))
+        self.assertTrue(dm_en._try_idle_correction(now=dm_en._last_key_time + 0.40))
+        self.assertEqual(d_en.text, "debug")
+        self.assertEqual(d_en.layout, "us")
+
+        # 4) 'בבקשה' ('cceav') now switches LIVE mid-word without waiting for Space or idle!
+        d_bb, dm_bb = self._make_daemon("us")
+        dm_bb.process_events(_tap_keystrokes(d_bb, string_to_keystrokes("בבקשה", "il"), trailing_space=False))
+        self.assertEqual(d_bb.text, "בבקשה")
+        self.assertEqual(d_bb.layout, "il")
+
+        # 5) Safety: must NOT fire on valid prefixes, names, omissions, or trailing double-letters
+        for safe_prefix in ("valevs", "recod", "congressionall", "uninstal", "hel"):
+            d_s, dm_s = self._make_daemon("us")
+            dm_s.process_events(_tap_keystrokes(d_s, string_to_keystrokes(safe_prefix, "us"), trailing_space=False))
+            self.assertFalse(
+                dm_s._try_idle_correction(now=dm_s._last_key_time + 0.40),
+                f"Unexpected idle correction on {safe_prefix!r}: got {d_s.text!r}",
+            )
+            self.assertEqual(d_s.text, safe_prefix)
+
+        # 6) Safety: 'e,' and 'e.' during English editing must NEVER false-switch to 'קת'/'קץ'
+        d_ed, dm_ed = self._make_daemon("us")
+        evs_ed = _tap_keystrokes(d_ed, string_to_keystrokes("e,", "us"), trailing_space=True)
+        evs_ed += _tap_keystrokes(d_ed, string_to_keystrokes("e.", "us"), trailing_space=True)
+        dm_ed.process_events(evs_ed)
+        self.assertEqual(d_ed.text, "e, e. ")
+        self.assertEqual(d_ed.layout, "us")
+
         # 5) Stale double space (>10s pause) does not collapse unexpectedly
         desktop4, daemon4 = self._make_daemon("us")
         daemon4.process_events(

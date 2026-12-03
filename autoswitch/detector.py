@@ -928,6 +928,21 @@ class LanguageDetector:
             if len(tgt_core) < min_core_len:
                 continue
 
+            # Protect 1-letter + comma/dot English fragments (e.g. 'e,', 'e.', 'a,', 'c,', 'g.')
+            # that happen during in-place editing or lists ('a, b, c') from false-switching to
+            # obscure 2-letter Hebrew words ('קת', 'קץ', 'שת'). Only allow ultra-high-frequency
+            # targets like 't,' -> 'את' (z=7.31); others still back-correct if followed by Hebrew.
+            if (
+                current_layout == "us"
+                and layout == "il"
+                and len(eval_current_text) == 2
+                and eval_current_text[0].isascii()
+                and eval_current_text[0].isalpha()
+                and eval_current_text[1] in (",", ".")
+                and cand.zipf < 6.0
+            ):
+                continue
+
             # For OOV targets, ensure target is plausible under its own neural CharGRU LM
             if cand.zipf == 0.0 and cand.lm_score < self.min_target_lm:
                 continue
@@ -1066,6 +1081,17 @@ class LanguageDetector:
                     break
                 tgt_sc = self.score_candidate(tgt_text, layout)
                 if tgt_sc.zipf == 0.0 or tgt_sc.lm_score < -3.8:
+                    valid = False
+                    break
+                if (
+                    current_layout == "us"
+                    and layout == "il"
+                    and len(cur_sc.text) == 2
+                    and cur_sc.text[0].isascii()
+                    and cur_sc.text[0].isalpha()
+                    and cur_sc.text[1] in (",", ".")
+                    and tgt_sc.zipf < 6.0
+                ):
                     valid = False
                     break
                 delta = tgt_sc.total - cur_sc.total
@@ -1249,12 +1275,13 @@ class LanguageDetector:
                 # Path A: pure neural prefix impossibility (fires mid-word even before target finishes)
                 path_a = (lp_tgt >= min_lp_tgt) and (lp_cur <= -3.75) and (lm_delta >= (1.65 + ctx_bump))
                 # Path B: high-frequency completed target word while current prefix is absent from top-50k
+                min_dlm_b = 0.90 if (tgt_z >= 5.0 and len(eval_keys) >= 5) else 1.05
                 path_b = (
                     (lp_tgt >= min_lp_tgt)
                     and (cur_z or 0.0) == 0.0
                     and tgt_z >= 3.8
                     and lp_cur <= -3.25
-                    and lm_delta >= (1.05 + 0.4 * ctx_bump)
+                    and lm_delta >= (min_dlm_b + 0.4 * ctx_bump)
                     and total_delta >= (4.2 + ctx_bump)
                 )
                 # Path C: complete attested target word whose full-word LM (with EOS) is natural
@@ -1302,6 +1329,17 @@ class LanguageDetector:
             reason=reason,
             margin=total_delta,
         )
+
+    def is_known_prefix(self, keys: List[KeyStroke], layout: str) -> bool:
+        """Return True if `keys` rendered under `layout` is a prefix of any top-50k word."""
+        prefs = self._prefixes.get(layout)
+        if not prefs:
+            return False
+        text = render_keystrokes(keys, layout)
+        if not text:
+            return False
+        core = _strip_outer_punct(text, layout).lower()
+        return len(core) >= 3 and core in prefs
 
     def should_back_correct(
         self,

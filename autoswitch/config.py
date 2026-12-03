@@ -61,6 +61,8 @@ class Config:
     min_word_length: int = 2
     # Live mid-word auto-switching in pass-through mode (switches as soon as prefix is unambiguous)
     mid_word_switch: bool = True
+    # Brief idle-pause live correction in pass-through mode (ms; 0 to disable)
+    idle_correction_ms: int = 350
     # Automatically switch to Latin ('us') before forwarding Ctrl/Alt letter shortcuts when in Hebrew
     switch_on_shortcut: bool = True
     # Opt-out: minimal single-char typo correction (repetition, adjacent swap, or omission)
@@ -112,6 +114,7 @@ class Config:
             "layouts": self.layouts,
             "min_word_length": self.min_word_length,
             "mid_word_switch": self.mid_word_switch,
+            "idle_correction_ms": self.idle_correction_ms,
             "switch_on_shortcut": self.switch_on_shortcut,
             "minor_typo_correction": self.minor_typo_correction,
             "toggle_hotkey": self.toggle_hotkey,
