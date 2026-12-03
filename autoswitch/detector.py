@@ -2473,6 +2473,34 @@ class LanguageDetector:
             )
             if picked is not None:
                 kind = "insert"
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and len(low) == 3
+            and cur_z <= 1.8
+            and low[2] in _US_ADJ_KEYS.get(low[1], ())
+        ):
+            # 3-char trailing adjacent-key fat-finger slip on ultra-high-frequency 2-char
+            # English words (e.g. 'myt' -> 'my', 'myu' -> 'my', 'inb' -> 'in', 'ofg' -> 'of',
+            # 'onb' -> 'on', 'isx' -> 'is'). Exhaustively verified across all 17,576 3-letter
+            # strings: 19/19 pure typos, 0 dict/tech/CLI/name FPs (capitalized 'Myt'/'IFD' untouched).
+            base2 = low[:2]
+            bz2 = _single_token_zipf(base2, lang)
+            if bz2 >= 6.4 and (bz2 - cur_z) >= 4.5:
+                other_max_z = max(
+                    _single_token_zipf(low[1:], lang),
+                    _single_token_zipf(low[0] + low[2], lang),
+                )
+                if (bz2 - other_max_z) >= 1.2:
+                    if cur_lm is None:
+                        cur_lm = lm.mean_log_prob(low)
+                    if cur_lm <= -3.30:
+                        dlm2 = lm.mean_log_prob(base2) - cur_lm
+                        if dlm2 >= 0.70:
+                            picked = (base2, bz2, dlm2)
+                            kind = "insert"
         if picked is None and cands_ins_med:
             # Non-adjacent extra key on 6-7 char OOV English words (e.g. 'thinkg' -> 'think'):
             # requires high-frequency clean target (z >= 5.2, best_lm >= -1.85, Δlm >= 0.70). 0/63,875 dict FPs.
@@ -2771,20 +2799,23 @@ class LanguageDetector:
                                 picked = (best_7so, best_z_7so, dlm_7so)
                                 kind = "edit2"
 
-        # 3-char cyclic rollover (1 letter arriving 2 positions early/late, same first letter)
-        # on 4-6 char OOV English words (e.g. 'srtat' -> 'start', 'wlka' -> 'walk', 'wthi' -> 'with',
-        # 'bcka' -> 'back', 'wnta' -> 'want', 'tkea' -> 'take', 'mkea' -> 'make', 'tnhik' -> 'think',
-        # 'abtou' -> 'about', 'fomr' -> 'from'). 0/73,445 dict FPs & 0 tech/CLI FPs.
+        # 3-char cyclic rollover (1 letter arriving 2 positions early/late):
+        # 1) 4-6 char OOV English words with same first letter (e.g. 'srtat' -> 'start',
+        #    'wlka' -> 'walk', 'wthi' -> 'with', 'bcka' -> 'back', 'wnta' -> 'want', 'tkea' -> 'take').
+        # 2) 6+ char OOV English words at ANY index including index 0 (e.g. 'dupate' -> 'update',
+        #    'udapte' -> 'update', 'ldeete' -> 'delete', 'ecrate' -> 'create', 'rsever' -> 'server',
+        #    'achnge' -> 'change', 'fbeore' -> 'before', 'walays' -> 'always').
+        # Verified 0/73,445 dict FPs (protects 'wriest' at cur_lm=-2.07) & 0 tech/CLI FPs.
         if (
             picked is None
             and layout == "us"
             and not has_apos
-            and 4 <= len(low) <= 6
+            and len(low) >= 4
             and cur_z == 0.0
         ):
             if cur_lm is None:
                 cur_lm = lm.mean_log_prob(low)
-            if cur_lm <= -3.10:
+            if len(low) <= 6 and cur_lm <= -3.10:
                 cands_rot3: Set[str] = set()
                 for i in range(1, len(low) - 2):
                     a_r, b_r, c_r = low[i], low[i + 1], low[i + 2]
@@ -2800,6 +2831,25 @@ class LanguageDetector:
                         min_dlm=1.35,
                         allow_compound=False,
                         min_best_lm=-2.30,
+                    )
+                    if picked is not None:
+                        kind = "rollover"
+            if picked is None and len(low) >= 6 and cur_lm <= -2.35:
+                cands_rot3_all: Set[str] = set()
+                for i in range(0, len(low) - 2):
+                    a_r, b_r, c_r = low[i], low[i + 1], low[i + 2]
+                    cands_rot3_all.add(low[:i] + b_r + c_r + a_r + low[i + 3 :])
+                    cands_rot3_all.add(low[:i] + c_r + a_r + b_r + low[i + 3 :])
+                cands_rot3_all.discard(low)
+                if cands_rot3_all:
+                    picked = _pick(
+                        cands_rot3_all,
+                        min_z=4.2,
+                        min_gap=1.2,
+                        min_z_over_cur=3.0,
+                        min_dlm=0.04,
+                        allow_compound=False,
+                        min_best_lm=-2.45,
                     )
                     if picked is not None:
                         kind = "rollover"

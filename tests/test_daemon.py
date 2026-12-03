@@ -1562,6 +1562,8 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("modals ar ea ppor expeirence on mobile", "modals are a poor experience on mobile "),
             ("i can delte thiss session?", "i can delete this session?"),
             ("shall we srtat now? wlka me htru", "shall we start now? walk me thru "),
+            ("can you make sure all myt gh repos are green", "can you make sure all my gh repos are green "),
+            ("yes plz. why doesn't it auto dupate", "yes plz. why doesn't it auto update "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1588,6 +1590,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("lknedin", "linkedin"),
             ("corect)", "correct)"),
             ("ppor", "poor"),
+            ("dupate", "update"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))
@@ -1596,6 +1599,12 @@ class TestDaemonPassthrough(unittest.TestCase):
                 f"Expected idle correction for {typed!r}",
             )
             self.assertEqual(d_ir.text, expected)
+
+        # Pausing on 'myt' (prefix of 'myth') must NOT fire idle correction before Space
+        d_myt, dm_myt = self._make_daemon("us")
+        dm_myt.process_events(_tap_keystrokes(d_myt, string_to_keystrokes("myt", "us"), trailing_space=False))
+        self.assertFalse(dm_myt._try_idle_correction(now=dm_myt._last_key_time + 0.40))
+        self.assertEqual(d_myt.text, "myt")
 
         # 5) Stale double space (>10s pause) does not collapse unexpectedly
         desktop4, daemon4 = self._make_daemon("us")
