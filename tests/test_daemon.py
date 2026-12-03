@@ -1117,6 +1117,18 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop2.text, "תריץ /help ")
         self.assertEqual(desktop2.layout, "us")
 
+        # Slash commands whose Hebrew core is a real Hebrew word (`.נוע` -> `/bug`) switch live too
+        desktop3, daemon3 = self._make_daemon("il")
+        daemon3.process_events(_tap_keystrokes(desktop3, string_to_keystrokes("/bug", "us"), trailing_space=False))
+        self.assertEqual(desktop3.text, "/bug")
+        self.assertEqual(desktop3.layout, "us")
+
+        # Colon emoji shortcodes typed in Hebrew (`:עןעעךק` -> `:giggle`) switch live mid-word too
+        desktop4, daemon4 = self._make_daemon("il")
+        daemon4.process_events(_tap_keystrokes(desktop4, string_to_keystrokes(":giggle", "us"), trailing_space=False))
+        self.assertEqual(desktop4.text, ":giggle")
+        self.assertEqual(desktop4.layout, "us")
+
     def test_contraction_typos_select_all_backspace_and_typo_over_obscure_switch(self) -> None:
         """1) Ctrl+A + Backspace must NOT poison the first word ('somehwere' -> 'somewhere').
         2) Contraction typos like \"shouln'dt\" -> \"shouldn't\" must be fixed in-layout.
@@ -1564,6 +1576,8 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("shall we srtat now? wlka me htru", "shall we start now? walk me thru "),
             ("can you make sure all myt gh repos are green", "can you make sure all my gh repos are green "),
             ("yes plz. why doesn't it auto dupate", "yes plz. why doesn't it auto update "),
+            ("no its for dekstop", "no its for desktop "),
+            ("actually grab it from mty meail", "actually grab it from my email "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1591,6 +1605,8 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("corect)", "correct)"),
             ("ppor", "poor"),
             ("dupate", "update"),
+            ("dekstop", "desktop"),
+            ("meail", "email"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))

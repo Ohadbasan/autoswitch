@@ -13,9 +13,9 @@ from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Set, Tu
 from .config import reports_path
 from .keycodes import KeyStroke, keycode_name, render_keystrokes
 
-MAX_RAW_EVENTS = 160
-MAX_DECISIONS = 30
-CAPTURE_WINDOW_S = 20.0
+MAX_RAW_EVENTS = 480
+MAX_DECISIONS = 80
+CAPTURE_WINDOW_S = 60.0
 
 
 @dataclass(frozen=True)

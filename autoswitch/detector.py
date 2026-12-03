@@ -263,7 +263,7 @@ NON_PROSE_CHARS = set("0123456789_@=+*&|$#%^~\\<>")
 # Layout-invariant single-char leading sigils used in prose/chat (@mentions, #hashtags).
 # Identical across US and IL keyboards (Shift+2 = '@', Shift+3 = '#'); peeled before scoring
 # the body so the neural CharGRU & wordfreq evaluate the actual word/handle instead of <UNK>.
-LEADING_SIGILS = frozenset({"@", "#"})
+LEADING_SIGILS = frozenset({"@", "#", ":"})
 
 # Hebrew final-form letters (sofit) that never appear non-finally in real Hebrew words.
 # English 'o'/'i'/'l' map to 'ם'/'ן'/'ך', making 3-char prefixes like 'נםנ' ('bob') impossible in Hebrew.
@@ -1044,6 +1044,17 @@ class LanguageDetector:
                     continue
 
             margin = cand.total - cur_score.total
+            # Standalone leading '.' from physical KEY_SLASH in Hebrew (which is '/' in US) is
+            # never valid Hebrew syntax — if the US rendering is a clean 3+ letter English slash
+            # command (e.g. '.נוע' -> '/bug', '.רומ' -> '/run', '.דקא' -> '/set', '.עקא' -> '/get',
+            # '.פודי' -> '/push', '.בישא' -> '/chat'), switch even if the bare Hebrew letters form a word.
+            if (
+                slash_prefix
+                and len(tgt_core) >= 3
+                and cand.zipf >= 3.5
+                and cand.lm_score >= -3.00
+            ):
+                margin = max(margin, required_margin)
             if margin >= required_margin and margin > best_margin:
                 best_margin = margin
                 best_target = cand
@@ -1265,8 +1276,9 @@ class LanguageDetector:
                 return None
 
         # Fast path (~1us): if this prefix starts ANY real word in top-50k of current language, keep typing!
+        # Skip for Hebrew slash commands ('.נוע' -> '/bug') since standalone leading '.' is never Hebrew.
         cur_prefs = self._prefixes.get(current_layout)
-        if cur_prefs is not None and eval_cur.lower() in cur_prefs:
+        if not slash_prefix and cur_prefs is not None and eval_cur.lower() in cur_prefs:
             return None
 
         is_short_il = len(eval_keys) == 3 and not slash_prefix
@@ -1309,7 +1321,7 @@ class LanguageDetector:
                 lp_cur = cur_lm.prefix_mean_log_prob(eval_cur)
                 cur_z = float(wordfreq.zipf_frequency(eval_cur, cur_lang))
                 max_lp_cur = (-4.8 if has_nonfinal_sofit else -5.5) if is_short_il else -3.25
-                if lp_cur > max_lp_cur:
+                if not slash_prefix and lp_cur > max_lp_cur:
                     return None
 
             lp_tgt = self._lms[layout].prefix_mean_log_prob(eval_tgt)
@@ -1357,7 +1369,20 @@ class LanguageDetector:
                         if full_delta >= (3.8 + ctx_bump):
                             path_c = True
                             total_delta = full_delta
-                if not (path_a or path_b or path_c):
+                # Path S: completed 3+ letter English slash command typed in Hebrew ('.נוע' -> '/bug',
+                # '.רומ' -> '/run', '.דקא' -> '/set') even when the bare Hebrew letters are attested.
+                path_s = False
+                if (
+                    not (path_a or path_b or path_c)
+                    and slash_prefix
+                    and len(eval_keys) >= 3
+                    and tgt_z >= 3.5
+                    and lp_tgt >= -3.00
+                    and self._lms[layout].mean_log_prob(eval_tgt) >= -3.00
+                ):
+                    path_s = True
+                    total_delta = max(total_delta, 4.0)
+                if not (path_a or path_b or path_c or path_s):
                     continue
 
             if best_target is None or total_delta > best_target[4]:
@@ -2127,6 +2152,42 @@ class LanguageDetector:
                 )
                 if picked is not None:
                     kind = "swap"
+            if picked is None and cur_lm <= -2.50:
+                # 5-char OOV English adjacent-swap into high-freq clean targets with modest LM gain
+                # (e.g. 'meail' -> 'email', 'emial' -> 'email', z=4.68, best_lm=-2.47, Δlm=+0.32).
+                # Protects 'ginat' -> 'giant' (z=4.62, best_lm=-2.70); 0/73,445 dict FPs.
+                picked = _pick(
+                    cands_swap,
+                    min_z=4.65,
+                    min_gap=1.0,
+                    min_z_over_cur=2.6,
+                    min_dlm=0.30,
+                    min_best_lm=-2.55,
+                )
+                if picked is not None:
+                    kind = "swap"
+        elif (
+            layout == "us"
+            and cur_z == 0.0
+            and not has_apos
+            and len(low) >= 6
+            and cands_swap
+        ):
+            # 6+ char OOV English adjacent-swap into compound/cluster words whose CharGRU LM
+            # slightly trails the swapped form (e.g. 'dekstop' -> 'desktop', cur_lm=-3.02,
+            # best_lm=-3.36, Δlm=-0.34). Protects 'alines' (cur_lm=-1.93); 0/73,445 dict FPs.
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -2.50:
+                picked = _pick(
+                    cands_swap,
+                    min_z=3.6,
+                    min_gap=1.2,
+                    min_z_over_cur=3.0,
+                    min_dlm=-0.50,
+                )
+                if picked is not None:
+                    kind = "swap"
         elif (
             layout == "us"
             and cur_z == 0.0
@@ -2500,6 +2561,38 @@ class LanguageDetector:
                         dlm2 = lm.mean_log_prob(base2) - cur_lm
                         if dlm2 >= 0.70:
                             picked = (base2, bz2, dlm2)
+                            kind = "insert"
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and len(low) == 3
+            and cur_z <= 1.55
+            and (
+                low[1] in _US_ADJ_KEYS.get(low[0], ())
+                or low[1] in _US_ADJ_KEYS.get(low[2], ())
+            )
+        ):
+            # 3-char internal adjacent-key fat-finger slip on ultra-high-frequency 2-char
+            # English words (e.g. 'mty' -> 'my', 'aqn' -> 'an', 'aqs' -> 'as', 'bgy' -> 'by',
+            # 'hje' -> 'he', 'ijt' -> 'it', 'mje' -> 'me', 'wqe' -> 'we'). Exhaustively verified
+            # across all 17,576 3-letter strings: 15/15 pure typos, 0 dict/acronym/CLI FPs
+            # (protects 'odr', 'okr', 'awt', 'bge', 'bne', 'odf', 'mne', 'tfo', 'Mty', 'MTY').
+            base2_m = low[0] + low[2]
+            bz2_m = _single_token_zipf(base2_m, lang)
+            if bz2_m >= 6.4 and (bz2_m - cur_z) >= 4.5:
+                other_max_z_m = max(
+                    _single_token_zipf(low[:2], lang),
+                    _single_token_zipf(low[1:], lang),
+                )
+                if (bz2_m - other_max_z_m) >= 1.2:
+                    if cur_lm is None:
+                        cur_lm = lm.mean_log_prob(low)
+                    if cur_lm <= -4.20:
+                        dlm2_m = lm.mean_log_prob(base2_m) - cur_lm
+                        if dlm2_m >= 1.40:
+                            picked = (base2_m, bz2_m, dlm2_m)
                             kind = "insert"
         if picked is None and cands_ins_med:
             # Non-adjacent extra key on 6-7 char OOV English words (e.g. 'thinkg' -> 'think'):

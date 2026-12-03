@@ -197,6 +197,10 @@ class TestDetector(unittest.TestCase):
             ("#python", "us", "il"),
             ("#חדשות", "il", "us"),
             ("@שלום", "il", "us"),
+            (":giggle", "us", "il"),
+            (":smile", "us", "il"),
+            (":fire", "us", "il"),
+            (":rocket", "us", "il"),
         ]:
             keys = string_to_keystrokes(intended, tgt)
             for ctx in (0, 2):
@@ -219,6 +223,10 @@ class TestDetector(unittest.TestCase):
             ("#define", "us"),
             ("#ifdef", "us"),
             ("#חדשות", "il"),
+            (":edit", "us"),
+            (":help", "us"),
+            (":wq", "us"),
+            (":שלום", "il"),
         ]:
             dec = self._detect_raw(keep, layout)
             self.assertIsNone(dec, f"False positive on {keep!r} [{layout}]: got {dec}")
@@ -746,19 +754,24 @@ class TestDetector(unittest.TestCase):
         """Slash commands typed while stuck in Hebrew (e.g. `.מק'` -> `/new`, `.יקךפ` -> `/help`)
         must switch cleanly both on word boundary and live mid-word, while keeping `.שלום`, `...שלום`,
         and Unix paths in US (`/etc`, `/usr`, `/new`) untouched."""
-        for cmd in ["/new", "/help", "/clear", "/exit", "/quit", "/compact", "/status", "/model", "/init", "/diff", "/fix", "/commit", "/reset"]:
+        for cmd in [
+            "/new", "/help", "/clear", "/exit", "/quit", "/compact", "/status",
+            "/model", "/init", "/diff", "/fix", "/commit", "/reset",
+            "/bug", "/run", "/set", "/get", "/push", "/chat",
+        ]:
             keys = string_to_keystrokes(cmd, "us")
             res = self.det.detect(keys, "il", ["us", "il"])
             self.assertIsNotNone(res, f"Expected slash command switch for {cmd!r}")
             self.assertEqual(res.to_layout, "us")
             self.assertEqual(res.to_text, cmd)
 
-        # Live mid-word detection before Space/Enter (e.g. `.מק'` -> `/new`)
-        new_keys = string_to_keystrokes("/new", "us")
-        pref = self.det.detect_prefix(new_keys, "il", ["us", "il"])
-        self.assertIsNotNone(pref)
-        self.assertEqual(pref.to_layout, "us")
-        self.assertEqual(pref.to_text, "/new")
+        # Live mid-word detection before Space/Enter (including commands whose Hebrew core is attested, e.g. `.נוע` -> `/bug`)
+        for cmd in ["/new", "/bug", "/run", "/set", "/get", "/push", "/chat"]:
+            cmd_keys = string_to_keystrokes(cmd, "us")
+            pref = self.det.detect_prefix(cmd_keys, "il", ["us", "il"])
+            self.assertIsNotNone(pref, f"Expected live mid-word slash switch for {cmd!r}")
+            self.assertEqual(pref.to_layout, "us")
+            self.assertEqual(pref.to_text, cmd)
 
         # Safety: accidental leading '.' before real Hebrew words or ellipsis must NOT switch
         slash_key = string_to_keystrokes("/", "us")
@@ -979,6 +992,14 @@ class TestDetector(unittest.TestCase):
             ("achnge", "change"),
             ("fbeore", "before"),
             ("walays", "always"),
+            ("dekstop", "desktop"),
+            ("meail", "email"),
+            ("emial", "email"),
+            ("mty", "my"),
+            ("aqs", "as"),
+            ("bgy", "by"),
+            ("ijt", "it"),
+            ("wqe", "we"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
@@ -1032,7 +1053,7 @@ class TestDetector(unittest.TestCase):
             "htop", "btop", "lsof", "fsck", "mkfs", "nvim", "tmux", "htmx", "trpc", "pnpm",
             "uwsgi", "glibc", "btrfs", "nmcli", "evdev", "dmesg", "lsblk", "lspci",
             "Myt", "MYT", "IFD", "awt", "bge", "bne", "odf", "tfo", "mne", "qat", "azt", "wriest",
-            "zurich", "england",
+            "zurich", "england", "alines", "ginat", "odr", "okr", "Mty", "MTY", "uman",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
