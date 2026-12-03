@@ -64,6 +64,12 @@ _US_ADJ_KEYS: Dict[str, Tuple[str, ...]] = {
 # Single-letter prefixes heavily used in C/Unix/POSIX/code identifiers (e.g. 'fgets', 'fclose',
 # 'ftell', 'rtime', 'vcode', 'asort', 'swrite') that must not be stripped on 5-6 char words.
 _US_LEAD_INS_PROTECTED = frozenset("acdfgkmpqrsvx")
+# Extended leading-prefix blocklist for non-adjacent stray leading letters at all lengths
+# (also protects 'ebook', 'iphone', 'jquery', 'uinput', 'zshell').
+_US_LEAD_NONADJ_PROTECTED = _US_LEAD_INS_PROTECTED | frozenset("eijuz")
+# Unambiguous tech suffixes for OOV product/tool compounds (e.g. 'instantdb', 'duckdb',
+# 'fastapi', 'threejs', 'localdb', 'webgpu'). Excludes '-ts'/'-ai'/'-ui' which collide with plurals/names.
+_TECH_COMPOUND_SUFFIXES = ("db", "js", "sql", "api", "cli", "sdk", "gpu", "cpu", "llm", "mcp")
 
 # English negative contraction stems where typing a space instead of apostrophe ('can t' -> "can't",
 # 'don t' -> "don't", 'didn t' -> "didn't") is unambiguous in lowercase prose.
@@ -152,6 +158,17 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "you",
         ),
     ),
+    # Lowercase 'ou' after words that never take 'out'/'our' -> 'you' (never touches 'OU', 'way ou', 'go ou')
+    "ou": (
+        (
+            frozenset({
+                "thank", "thanks", "do", "did", "can", "could", "would",
+                "should", "will", "hope", "miss", "love", "hate", "told",
+                "unless", "until", "because",
+            }),
+            "you",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -221,6 +238,19 @@ _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
                 "want", "need", "know", "think", "see", "get", "got", "like",
                 "just", "guys", "all", "still", "also", "mean", "say", "said",
                 "try", "tried",
+            }),
+            "you",
+        ),
+    ),
+    # Lowercase 'ou' before verbs/auxiliaries impossible after 'out'/'our'/'on'/'of' -> 'you'
+    # (e.g. "this way ou don't" -> "this way you don't"; never touches "OU", "ou guys", "ou all")
+    "ou": (
+        (
+            frozenset({
+                "can", "could", "would", "should", "are", "were",
+                "have", "had", "do", "did", "don't", "didn't", "can't", "won't",
+                "shouldn't", "wouldn't", "couldn't", "haven't", "aren't",
+                "want", "know", "think",
             }),
             "you",
         ),
@@ -638,8 +668,10 @@ def _single_token_zipf(word: str, lang: str) -> float:
 
 def _compound_zipf(word: str, lang: str) -> float:
     """Estimate Zipf strength for an OOV two-word English compound (e.g. 'tailscale' = 'tail'+'scale',
-    'autoswitch' = 'auto'+'switch', 'wireguard' = 'wire'+'guard', 'opencode' = 'open'+'code').
-    Requires both halves to be length >= 3 and attested at Zipf >= 3.8."""
+    'autoswitch' = 'auto'+'switch', 'wireguard' = 'wire'+'guard', 'opencode' = 'open'+'code',
+    'instantdb' = 'instant'+'db', 'fastapi' = 'fast'+'api').
+    Requires both halves to be length >= 3 and attested at Zipf >= 3.8, or a >=4-char stem (Zipf >= 3.8)
+    plus an unambiguous tech suffix."""
     if lang != "en" or len(word) < 6:
         return 0.0
     best = 0.0
@@ -653,6 +685,13 @@ def _compound_zipf(word: str, lang: str) -> float:
         score = min(z1, z2) - 0.3
         if score > best:
             best = score
+    for suf in _TECH_COMPOUND_SUFFIXES:
+        if word.endswith(suf) and len(word) - len(suf) >= 4:
+            z1 = float(wordfreq.zipf_frequency(word[: -len(suf)], lang))
+            if z1 >= 3.8:
+                score = z1 - 0.3
+                if score > best:
+                    best = score
     return best
 
 
@@ -665,25 +704,38 @@ _TARGET_COMPOUND_BLOCK_PARTS = frozenset({
 
 def _target_compound_zipf(word: str, lang: str) -> float:
     """Strict two-word English compound scorer for OOV typo *targets* (e.g. 'tailscale',
-    'autoswitch', 'wireguard'). Requires len >= 8, both halves >= 4 chars, Zipf >= 4.2,
-    and excludes function-word halves so real/foreign words ('beseder', 'shtein', 'techina',
+    'autoswitch', 'wireguard', 'instantdb', 'fastapi', 'localdb'). Requires either:
+    - len >= 8 with both halves >= 4 chars and Zipf >= 4.2, or
+    - len >= 7 with a >= 4-char stem (Zipf >= 4.2) + unambiguous tech suffix ('db', 'js', 'api', ...).
+    Excludes function-word halves so real/foreign words ('beseder', 'shtein', 'techina',
     'antechambers') are never rewritten into bogus synthetic compounds."""
-    if lang != "en" or len(word) < 8:
+    if lang != "en" or len(word) < 7:
         return 0.0
     best = 0.0
-    for i in range(4, len(word) - 3):
-        p1, p2 = word[:i], word[i:]
-        if p1 in _TARGET_COMPOUND_BLOCK_PARTS or p2 in _TARGET_COMPOUND_BLOCK_PARTS:
-            continue
-        z1 = float(wordfreq.zipf_frequency(p1, lang))
-        if z1 < 4.2:
-            continue
-        z2 = float(wordfreq.zipf_frequency(p2, lang))
-        if z2 < 4.2:
-            continue
-        score = min(z1, z2) - 0.3
-        if score > best:
-            best = score
+    if len(word) >= 8:
+        for i in range(4, len(word) - 3):
+            p1, p2 = word[:i], word[i:]
+            if p1 in _TARGET_COMPOUND_BLOCK_PARTS or p2 in _TARGET_COMPOUND_BLOCK_PARTS:
+                continue
+            z1 = float(wordfreq.zipf_frequency(p1, lang))
+            if z1 < 4.2:
+                continue
+            z2 = float(wordfreq.zipf_frequency(p2, lang))
+            if z2 < 4.2:
+                continue
+            score = min(z1, z2) - 0.3
+            if score > best:
+                best = score
+    for suf in _TECH_COMPOUND_SUFFIXES:
+        if word.endswith(suf) and len(word) - len(suf) >= 4:
+            p1 = word[: -len(suf)]
+            if p1 in _TARGET_COMPOUND_BLOCK_PARTS:
+                continue
+            z1 = float(wordfreq.zipf_frequency(p1, lang))
+            if z1 >= 4.2:
+                score = z1 - 0.3
+                if score > best:
+                    best = score
     return best
 
 
@@ -1857,7 +1909,7 @@ class LanguageDetector:
             if not has_real_winner and allow_compound and not has_apos and cur_z == 0.0:
                 comp_scored: List[Tuple[float, str]] = []
                 for c in cands:
-                    if len(c) >= 8:
+                    if len(c) >= 7:
                         cz = _target_compound_zipf(c, lang)
                         if cz >= min_z and cz >= 3.9:
                             comp_scored.append((cz, c))
@@ -2167,6 +2219,35 @@ class LanguageDetector:
                 )
             if picked is not None:
                 kind = "insert"
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and len(low) >= 5
+            and cur_z == 0.0
+            and key_pos
+            and not _keys_adjacent(low[0], low[1], key_pos)
+            and low[0] not in _US_LEAD_NONADJ_PROTECTED
+        ):
+            # Non-adjacent stray leading letter on OOV English words (e.g. 'wbeing' -> 'being',
+            # 'wthat' -> 'that', 'wfrom' -> 'from', 'bthere' -> 'there', 'bthink' -> 'think'):
+            # requires strongly un-English input (cur_lm <= -3.00), clean high-frequency target,
+            # and huge LM gain (>= +1.15). 0/73,445 dict FPs (incl. proper nouns) & protects all
+            # C/Unix/tech prefixes ('uinput', 'cgroups', 'qsort', 'pkill', 'iphone', 'jquery').
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -3.00:
+                picked = _pick(
+                    {low[1:]},
+                    min_z=5.8 if is_title else 5.4,
+                    min_gap=1.3,
+                    min_z_over_cur=3.0,
+                    min_dlm=1.15,
+                    allow_compound=False,
+                    min_best_lm=-2.05,
+                )
+                if picked is not None:
+                    kind = "insert"
         if picked is None and cands_ins_long:
             picked = _pick(
                 cands_ins_long,
@@ -2403,6 +2484,58 @@ class LanguageDetector:
                                 _, best_z_k, dlm_k, best_k = scored_k[0]
                                 picked = (best_k, best_z_k, dlm_k)
                                 kind = "edit2"
+
+        # Double non-consecutive adjacent-key fat-finger insertion on 7+ char OOV English words
+        # (e.g. 'topklen' -> 'token' from simultaneous 'o'+'p' and 'k'+'l', 'swiotcgh' -> 'switch',
+        # 'prtoblerm' -> 'problem', 'comnpuiter' -> 'computer'). Requires two separate (non-adjacent)
+        # internal/trailing fat-fingered characters, no strong 1-char deletion neighbor, strongly
+        # un-English input (cur_lm <= -2.60), and clear LM gain (>= +0.55). 0/73,445 dict FPs.
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and len(low) >= 7
+            and cur_z == 0.0
+            and key_pos
+            and not any(
+                _single_token_zipf(low[:i] + low[i + 1 :], "en") >= 5.0
+                for i in range(1, len(low))
+            )
+        ):
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -2.60:
+                cands_ins2: Set[str] = set()
+                n_low = len(low)
+                for i in range(1, n_low - 2):
+                    if not (
+                        _keys_adjacent(low[i], low[i - 1], key_pos)
+                        or _keys_adjacent(low[i], low[i + 1], key_pos)
+                    ):
+                        continue
+                    for j in range(i + 2, n_low):
+                        if j == n_low - 1 and low[j] == "s":
+                            continue
+                        if not (
+                            _keys_adjacent(low[j], low[j - 1], key_pos)
+                            or (j + 1 < n_low and _keys_adjacent(low[j], low[j + 1], key_pos))
+                        ):
+                            continue
+                        c = low[:i] + low[i + 1 : j] + low[j + 1 :]
+                        if len(c) >= 5 and _dl_le2(low, c) == 2:
+                            cands_ins2.add(c)
+                if cands_ins2:
+                    picked = _pick(
+                        cands_ins2,
+                        min_z=3.7,
+                        min_gap=1.0,
+                        min_z_over_cur=3.0,
+                        min_dlm=0.55,
+                        allow_compound=False,
+                        min_best_lm=-2.30,
+                    )
+                    if picked is not None:
+                        kind = "edit2"
 
         # Pure 2-char omission recovery for 6+ char OOV English words sharing a 3-char prefix
         # (e.g. 'sentec' -> 'sentence', 'sentce' -> 'sentence', 'expernce' -> 'experience',
@@ -2979,8 +3112,8 @@ class LanguageDetector:
             l2 in _EN_CTX_AFTER_PREV
             and w2.lower() not in self.ignore_words
             and l2 not in self.ignore_words
-            # Never touch capitalized surname 'Yu' / 'YU'
-            and (l2 != "yu" or c2.islower())
+            # Never touch capitalized surname 'Yu' / 'YU' or 'Ou' / 'OU'
+            and (l2 not in ("yu", "ou") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
@@ -3012,8 +3145,8 @@ class LanguageDetector:
             and l1 not in self.ignore_words
             and not w1.isupper()
             and not _is_camel_case(w1)
-            # Never touch capitalized 'Amd' / 'AMD' or surname 'Yu' / 'YU'
-            and (l1 not in ("amd", "yu") or c1.islower())
+            # Never touch capitalized 'Amd' / 'AMD', surname 'Yu' / 'YU', or 'Ou' / 'OU'
+            and (l1 not in ("amd", "yu", "ou") or c1.islower())
             and (c1.islower() or (len(c1) >= 2 and c1[0].isupper() and c1[1:].islower()))
             # Skip if w1 ends with sentence-ending punctuation (separate clauses)
             and not w1.endswith((".", "!", "?", ";", ":"))

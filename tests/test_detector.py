@@ -809,6 +809,75 @@ class TestDetector(unittest.TestCase):
                     f"False positive mid-word switch on {safe_tech!r} at {k}",
                 )
 
+    def test_lead_nonadj_tech_compound_double_fatfinger_and_ou_context(self) -> None:
+        """Regression + safety tests for Reports #4–#7:
+        - Non-adjacent stray leading letter ('wbeing' -> 'being', 'wthat' -> 'that', 'wfrom' -> 'from')
+        - Tech-suffix compounds ('isntantdb' -> 'instantdb', 'fasatpi' -> 'fastapi', 'locladb' -> 'localdb')
+        - Double non-consecutive adjacent-key fat-finger ('topklen' -> 'token', 'swiotcgh' -> 'switch')
+        - Contextual lowercase 'ou' -> 'you' ('ou don't' -> 'you don't', 'thank ou' -> 'you')."""
+        for typed, expected in [
+            ("wbeing", "being"),
+            ("Wbeing", "Being"),
+            ("wthat", "that"),
+            ("wfrom", "from"),
+            ("bthere", "there"),
+            ("isntantdb", "instantdb"),
+            ("fasatpi", "fastapi"),
+            ("locladb", "localdb"),
+            ("chratjs", "chartjs"),
+            ("topklen", "token"),
+            ("swiotcgh", "switch"),
+            ("prtoblerm", "problem"),
+            ("comnpuiter", "computer"),
+            ("mressagre", "message"),
+        ]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+            self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
+            self.assertEqual(res.to_text, expected)
+
+        # Safety: tech prefixes, capitalized names, valid tech compounds, and 'ou'/'OU' alone stay untouched
+        for safe in [
+            "uinput", "cgroups", "cgroup", "qsort", "bsearch", "pkill", "pthreads", "fstring",
+            "jquery", "iphone", "ebook", "zshell", "Hwhite", "Wblack", "Lyoung",
+            "instantdb", "duckdb", "vectordb", "threejs", "nextjs", "fastapi", "localdb", "webgpu",
+            "bucksaw", "ou", "OU",
+        ]:
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                f"False positive typo fix on {safe!r}",
+            )
+
+        # Contextual lowercase 'ou' -> 'you' (never touches 'way ou', 'go ou', 'OU', 'Ou', 'ou guys')
+        for w1, w2, expected_text, expected_prev in [
+            ("ou", "don't", "you don't", True),
+            ("ou", "can", "you can", True),
+            ("ou", "are", "you are", True),
+            ("thank", "ou", "you", False),
+            ("can", "ou", "you", False),
+        ]:
+            res = self.det.suggest_context_typo(
+                string_to_keystrokes(w1, "us"), string_to_keystrokes(w2, "us"), "us"
+            )
+            self.assertIsNotNone(res, f"Expected context fix for {w1!r} {w2!r}")
+            self.assertEqual(res[0].to_text, expected_text)
+            self.assertEqual(res[1], expected_prev)
+
+        for w1, w2 in [
+            ("way", "ou"),
+            ("go", "ou"),
+            ("find", "ou"),
+            ("OU", "don't"),
+            ("Ou", "don't"),
+            ("ou", "guys"),
+            ("ou", "all"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1, "us"), string_to_keystrokes(w2, "us"), "us"
+                ),
+                f"False positive context fix on {w1!r} {w2!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1544,6 +1544,41 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(d_ed.text, "e, e. ")
         self.assertEqual(d_ed.layout, "us")
 
+        # 7) End-to-end regressions for Reports #4–#7 ('wbeing', 'this way ou don't',
+        #    'isntantdb otkens?', and 'gh topklen is arleady given')
+        for phrase, expected in [
+            ("without wbeing annoying", "without being annoying "),
+            ("this way ou don't have to", "this way you don't have to "),
+            ("need isntantdb otkens?", "need instantdb tokens?"),
+            ("gh topklen is arleady given", "gh token is already given "),
+        ]:
+            d_r, dm_r = self._make_daemon("us")
+            words = phrase.split(" ")
+            evs_r = []
+            for idx, w in enumerate(words):
+                evs_r += _tap_keystrokes(
+                    d_r,
+                    string_to_keystrokes(w, "us"),
+                    trailing_space=(idx < len(words) - 1 or not w.endswith("?")),
+                )
+            dm_r.process_events(evs_r)
+            self.assertEqual(d_r.text, expected)
+            self.assertEqual(d_r._uinput_held, set())
+
+        # Idle-pause live correction also handles 'wbeing', 'isntantdb', and 'topklen' without Space
+        for typed, expected in [
+            ("wbeing", "being"),
+            ("isntantdb", "instantdb"),
+            ("topklen", "token"),
+        ]:
+            d_ir, dm_ir = self._make_daemon("us")
+            dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))
+            self.assertTrue(
+                dm_ir._try_idle_correction(now=dm_ir._last_key_time + 0.40),
+                f"Expected idle correction for {typed!r}",
+            )
+            self.assertEqual(d_ir.text, expected)
+
         # 5) Stale double space (>10s pause) does not collapse unexpectedly
         desktop4, daemon4 = self._make_daemon("us")
         daemon4.process_events(
