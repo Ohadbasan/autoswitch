@@ -16,10 +16,18 @@ from .config import (
     add_ignore_word,
     config_dir,
     control_socket_path,
+    reports_path,
     toggle_hotkey_label,
 )
 from .detector import LanguageDetector
 from .keycodes import string_to_keystrokes
+from .reports import (
+    annotate_report,
+    clear_reports,
+    format_report_detail,
+    format_report_summary_line,
+    load_reports,
+)
 
 
 def _send_ipc(cmd: str) -> Optional[dict]:
@@ -99,14 +107,19 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     state = "ACTIVE" if resp["enabled"] else "PAUSED"
     typos = "ON" if resp.get("minor_typo_correction", True) else "OFF"
     hotkey = toggle_hotkey_label(str(resp.get("toggle_hotkey", "double_rshift")))
+    report_hk = toggle_hotkey_label(str(resp.get("report_hotkey", "double_rctrl")))
+    saved_reports = len(load_reports())
     print(f"Status:       {state} (pid {resp['pid']}, uptime {resp['uptime_s']}s)")
     print(f"Layout:       {resp['current_layout']} (sources: {', '.join(resp['gnome_sources'])})")
     print(f"Switch key:   {resp['switch_method']}")
     print(f"Toggle key:   {hotkey}")
+    print(f"Report key:   {report_hk}")
     print(f"Typo fixes:   {typos}")
     print(f"Model:        {resp.get('model', 'unknown')}")
     print(f"Keyboards:    {', '.join(resp['keyboards']) or 'none'}")
     print(f"Switches:     {resp['switch_count']}")
+    if saved_reports:
+        print(f"Reports:      {saved_reports} saved ({reports_path()})")
     if resp["recent_switches"]:
         print("Recent:")
         for sw in resp["recent_switches"][:8]:
@@ -151,6 +164,80 @@ def _cmd_hotkey(args: argparse.Namespace) -> int:
     _send_ipc(f"hotkey {args.hotkey}")
     print(f"Toggle key set to: {toggle_hotkey_label(args.hotkey)} ({args.hotkey})")
     return 0
+
+
+def _cmd_report_hotkey(args: argparse.Namespace) -> int:
+    if args.hotkey == "list":
+        cfg = Config.load()
+        for hk_id, label in TOGGLE_HOTKEY_OPTIONS:
+            mark = "*" if hk_id == cfg.report_hotkey else " "
+            print(f"  {mark} {hk_id:15s} {label}")
+        return 0
+    cfg = Config.load()
+    cfg.report_hotkey = args.hotkey
+    cfg.save()
+    _send_ipc(f"report_hotkey {args.hotkey}")
+    print(f"Report key set to: {toggle_hotkey_label(args.hotkey)} ({args.hotkey})")
+    return 0
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    note = " ".join(args.note).strip()
+    ipc_cmd = f"report {note}" if note else "report"
+    resp = _send_ipc(ipc_cmd)
+    if resp is None:
+        print("autoswitch daemon is not running.", file=sys.stderr)
+        return 1
+    rep = resp.get("report") or {}
+    rid = rep.get("id", "?")
+    summary = rep.get("summary", "")
+    print(f"Saved issue #{rid}: {summary}")
+    if rep.get("note"):
+        print(f"  Note: {rep['note']}")
+    print(f"  File: {reports_path()}")
+    return 0
+
+
+def _cmd_reports(args: argparse.Namespace) -> int:
+    action = getattr(args, "reports_action", None) or "list"
+    if action == "list":
+        items = load_reports()
+        if not items:
+            print(f"No saved reports in {reports_path()}")
+            return 0
+        print(f"Saved reports ({len(items)}) in {reports_path()}:")
+        for r in items:
+            print(format_report_summary_line(r))
+        return 0
+    if action == "show":
+        items = load_reports()
+        if not items:
+            print("No saved reports.")
+            return 1
+        target_id = getattr(args, "id", None)
+        if target_id is None:
+            chosen = items[-1]
+        else:
+            chosen = next((r for r in items if r.get("id") == target_id), None)
+        if chosen is None:
+            print(f"Report #{target_id} not found.", file=sys.stderr)
+            return 1
+        print(format_report_detail(chosen))
+        return 0
+    if action == "note":
+        note_text = " ".join(args.text).strip()
+        target_id = getattr(args, "id", None)
+        updated = annotate_report(note_text, report_id=target_id)
+        if updated is None:
+            print("No matching saved report found.", file=sys.stderr)
+            return 1
+        print(f"Updated report #{updated['id']} note: {updated['note']!r}")
+        return 0
+    if action == "clear":
+        removed = clear_reports()
+        print(f"Cleared {removed} report(s).")
+        return 0
+    return 1
 
 
 def _cmd_ignore(args: argparse.Namespace) -> int:
@@ -208,6 +295,22 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_hk = sub.add_parser("hotkey", help="Customize the keyboard-only toggle key")
     p_hk.add_argument("hotkey", choices=hotkey_choices, help="Keyboard toggle key ID (or 'list')")
 
+    p_rhk = sub.add_parser("report-hotkey", help="Customize the keyboard-only issue-capture key")
+    p_rhk.add_argument("hotkey", choices=hotkey_choices, help="Keyboard report key ID (or 'list')")
+
+    p_rep = sub.add_parser("report", help="Capture the last ~20s flight recorder as a local issue report")
+    p_rep.add_argument("note", nargs="*", help="Optional note describing the issue")
+
+    p_reps = sub.add_parser("reports", help="List, inspect, annotate, or clear saved local issue reports")
+    rep_sub = p_reps.add_subparsers(dest="reports_action")
+    rep_sub.add_parser("list", help="List saved issue reports")
+    p_rep_show = rep_sub.add_parser("show", help="Show full details of a saved report (default: latest)")
+    p_rep_show.add_argument("id", nargs="?", type=int, default=None, help="Report ID (defaults to latest)")
+    p_rep_note = rep_sub.add_parser("note", help="Attach a note to the latest (or specified) report")
+    p_rep_note.add_argument("text", nargs="+", help="Note text")
+    p_rep_note.add_argument("--id", type=int, default=None, help="Report ID (defaults to latest)")
+    rep_sub.add_parser("clear", help="Delete all saved issue reports")
+
     p_ign = sub.add_parser("ignore", help="Never auto-switch the given word(s)")
     p_ign.add_argument("words", nargs="+", help="Word(s) to ignore")
 
@@ -230,6 +333,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         return _cmd_typos(args)
     if cmd == "hotkey":
         return _cmd_hotkey(args)
+    if cmd == "report-hotkey":
+        return _cmd_report_hotkey(args)
+    if cmd == "report":
+        return _cmd_report(args)
+    if cmd == "reports":
+        return _cmd_reports(args)
     if cmd == "ignore":
         return _cmd_ignore(args)
     if cmd in ("start", "stop", "restart", "logs"):

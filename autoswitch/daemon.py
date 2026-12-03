@@ -14,6 +14,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Deque, Dict, List, Optional, Set, Tuple
 
 from .config import (
@@ -66,9 +67,11 @@ from .keycodes import (
     is_enter_key,
     is_layout_sensitive_key,
     is_universal_trigger,
+    keycode_name,
     render_keystrokes,
 )
 from .platform_factory import create_platform_backends
+from .reports import FlightRecorder, append_report
 from .tray import BaseTray, TrayController, create_tray
 
 log = logging.getLogger("autoswitch")
@@ -131,6 +134,13 @@ class AutoSwitchRecord:
     timestamp: float
 
 
+@dataclass
+class _DoubleTapState:
+    down_at: float = 0.0
+    clean: bool = False
+    last_tap: float = 0.0
+
+
 class AutoSwitchDaemon:
     def __init__(
         self,
@@ -173,11 +183,13 @@ class AutoSwitchDaemon:
         self._last_bs_time = 0.0
         self._just_selected_all = False
 
-        # Customizable keyboard toggle hotkey state
-        self._hk_down_at = 0.0
-        self._hk_clean = False
-        self._last_hk_tap = 0.0
+        # Customizable keyboard toggle & issue-capture hotkey state
+        self._toggle_hk = _DoubleTapState()
+        self._report_hk = _DoubleTapState()
         self._tray: Optional[BaseTray] = None
+        self._flight_recorder = FlightRecorder()
+        self._reports_path: Optional[Path] = None
+        self._last_observed_layout: Optional[str] = None
 
         # History for Multi-word Back-correction / Context / Status
         self._last_completed: Optional[CompletedWord] = None
@@ -284,6 +296,9 @@ class AutoSwitchDaemon:
                 self._suppressed_typos.pop(oldest, None)
             self._suppressed_typos[key] = time.monotonic()
             log.info("Suppressing minor typo fix [%s] for %r (%s)", layout, norm_from, reason)
+            self._flight_recorder.record_decision(
+                "typo_suppressed", layout, layout, norm_from, norm_from, reason
+            )
         self._pending_typo_undo = None
 
     def _is_typo_blocked_by_user(self, layout: str, from_text: str, now: float) -> bool:
@@ -569,7 +584,25 @@ class AutoSwitchDaemon:
         )
         self._word_buf = list(candidate_keys)
         self._word_mid_switched = True
+        self._flight_recorder.record_decision(
+            "mid_word_switch",
+            decision.from_layout,
+            decision.to_layout,
+            from_text,
+            to_text,
+            decision.reason,
+            context_words=context_words,
+            word_keys=candidate_keys,
+            extra={
+                "ok": ok,
+                "delete_count": delete_count,
+                "prefix_words": [pw.text for pw in prefix_words],
+                "to_zipf": decision.to_zipf,
+                "margin": decision.margin,
+            },
+        )
         if ok:
+            self._last_observed_layout = decision.to_layout
             if decision.from_layout == "il" or decision.to_layout == "il":
                 self._last_il_time = now
             if decision.to_layout == "us" and "'" in decision.to_text:
@@ -642,17 +675,29 @@ class AutoSwitchDaemon:
             time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
 
         if switched:
+            self._last_observed_layout = "us"
             self._shortcut_restore_layout = current_layout if is_restorable_edit_shortcut else None
             self._switch_count += 1
             key_label = render_keystrokes([KeyStroke(code, False)], "us") or str(code)
+            from_sc = f"shortcut+{render_keystrokes([KeyStroke(code, False)], current_layout)}"
+            to_sc = f"shortcut+{key_label}"
             log.info("Shortcut switch [%s -> us]: shortcut+%r", current_layout, key_label)
+            self._flight_recorder.record_decision(
+                "shortcut_switch",
+                current_layout,
+                "us",
+                from_sc,
+                to_sc,
+                "shortcut",
+                extra={"restorable": is_restorable_edit_shortcut},
+            )
             self._recent_switches.appendleft(
                 {
                     "time": time.strftime("%H:%M:%S"),
                     "from": current_layout,
                     "to": "us",
-                    "from_text": f"shortcut+{render_keystrokes([KeyStroke(code, False)], current_layout)}",
-                    "to_text": f"shortcut+{key_label}",
+                    "from_text": from_sc,
+                    "to_text": to_sc,
                     "reason": "shortcut",
                 }
             )
@@ -689,7 +734,11 @@ class AutoSwitchDaemon:
         if held_shifts:
             time.sleep(max(self.config.key_delay_ms / 1000.0, 0.002))
         if switched:
+            self._last_observed_layout = target_layout
             log.info("Shortcut restore [us -> %s]", target_layout)
+            self._flight_recorder.record_decision(
+                "shortcut_restore", "us", target_layout, "", "", "shortcut-restore"
+            )
 
     # --- Passive mode helpers (macOS / Windows / non-passthrough tests) ---
     def _consume_rollover_event(
@@ -998,6 +1047,9 @@ class AutoSwitchDaemon:
     def _record_double_space_fix(self, current_layout: str) -> None:
         self._switch_count += 1
         log.info("Double-space fix [%s]: '  ' -> ' '", current_layout)
+        self._flight_recorder.record_decision(
+            "double_space_fix", current_layout, current_layout, "  ", " ", "typo:double-space"
+        )
         self._recent_switches.appendleft(
             {
                 "time": time.strftime("%H:%M:%S"),
@@ -1026,6 +1078,18 @@ class AutoSwitchDaemon:
 
         if poisoned or not keys:
             now = time.monotonic()
+            if poisoned and keys:
+                lay = self._last_observed_layout or self.layout_mgr.get_current_layout() or ""
+                self._flight_recorder.record_decision(
+                    "poisoned_skip",
+                    lay,
+                    lay,
+                    render_keystrokes(keys, lay) if lay else "",
+                    "",
+                    "buffer-poisoned",
+                    word_keys=keys,
+                    trigger=trigger,
+                )
             self._forward(trigger.code, 1)
             if (
                 not poisoned
@@ -1191,6 +1255,18 @@ class AutoSwitchDaemon:
                             self._word_buf.append(ks)
                         else:
                             self._word_buf.clear()
+                self._flight_recorder.record_decision(
+                    "hebrew_comma",
+                    current_layout,
+                    current_layout,
+                    rendered,
+                    fixed_text,
+                    "hebrew-comma",
+                    context_words=context_words,
+                    word_keys=keys,
+                    trigger=trigger,
+                    extra={"ok": ok_c},
+                )
                 if ok_c:
                     self._switch_count += 1
                     fixed_completed = CompletedWord(
@@ -1314,6 +1390,23 @@ class AutoSwitchDaemon:
                                 self._word_buf.append(ks)
                             else:
                                 self._word_buf.clear()
+                    self._flight_recorder.record_decision(
+                        "typo_fix",
+                        current_layout,
+                        current_layout,
+                        typo.from_text,
+                        typo.to_text,
+                        typo.reason,
+                        context_words=context_words,
+                        word_keys=keys,
+                        trigger=trigger,
+                        extra={
+                            "kind": typo.kind,
+                            "ok": ok_t,
+                            "to_zipf": typo.to_zipf,
+                            "replaced_prev_word": replaced_prev_word,
+                        },
+                    )
                     if ok_t:
                         self._switch_count += 1
                         if replaced_prev_word and self._word_chain:
@@ -1352,6 +1445,17 @@ class AutoSwitchDaemon:
 
             self._pending_typo_undo = None
             log.debug("Keep [%s]: %r", current_layout, rendered)
+            self._flight_recorder.record_decision(
+                "keep",
+                current_layout,
+                current_layout,
+                rendered,
+                rendered,
+                "keep",
+                context_words=context_words,
+                word_keys=keys,
+                trigger=trigger,
+            )
             self._forward(trigger.code, 1)
             if completed.back_correctable:
                 self._word_chain.append(completed)
@@ -1438,7 +1542,27 @@ class AutoSwitchDaemon:
                 else:
                     self._word_buf.clear()
 
+        self._flight_recorder.record_decision(
+            "switch",
+            decision.from_layout,
+            decision.to_layout,
+            from_text,
+            to_text,
+            decision.reason,
+            context_words=context_words,
+            word_keys=keys,
+            trigger=trigger,
+            extra={
+                "ok": ok,
+                "prefix_words": [pw.text for pw in prefix_words],
+                "seq_prefix_words": [pw.text for pw in seq_prefix_words],
+                "to_zipf": decision.to_zipf,
+                "margin": decision.margin,
+            },
+        )
+
         if ok:
+            self._last_observed_layout = decision.to_layout
             if decision.from_layout == "il" or decision.to_layout == "il":
                 self._last_il_time = now
             if decision.to_layout == "us" and "'" in decision.to_text:
@@ -1621,12 +1745,20 @@ class AutoSwitchDaemon:
             return
         self.config.toggle_hotkey = hotkey_id
         self.config.manual_hotkey_enabled = hotkey_id != "none"
-        self._hk_clean = False
-        self._last_hk_tap = 0.0
+        self._toggle_hk = _DoubleTapState()
         if self._owns_vkbd:
             self.config.save()
         log.info("Toggle hotkey set to %s (%s)", hotkey_id, toggle_hotkey_label(hotkey_id))
         self._refresh_tray()
+
+    def set_report_hotkey(self, hotkey_id: str) -> None:
+        if hotkey_id not in VALID_TOGGLE_HOTKEYS:
+            return
+        self.config.report_hotkey = hotkey_id
+        self._report_hk = _DoubleTapState()
+        if self._owns_vkbd:
+            self.config.save()
+        log.info("Report hotkey set to %s (%s)", hotkey_id, toggle_hotkey_label(hotkey_id))
 
     def request_quit(self) -> None:
         log.info("Quit requested from taskbar/IPC")
@@ -1640,36 +1772,133 @@ class AutoSwitchDaemon:
         """Configured keyboard toggle hotkey: toggle autoswitch ON / OFF."""
         self._toggle_enabled()
 
-    def _track_double_tap_hotkey(self, code: int, val: int) -> None:
-        hk_code = _DOUBLE_TAP_HOTKEY_CODE.get(self.config.toggle_hotkey)
+    def _on_report_hotkey(self) -> None:
+        """Configured keyboard report hotkey: save rolling flight-recorder snapshot locally."""
+        hk = self.config.report_hotkey
+        strip_code = _DOUBLE_TAP_HOTKEY_CODE.get(hk) or _SINGLE_KEY_HOTKEY_CODE.get(hk)
+        self.capture_issue_report(
+            source=toggle_hotkey_label(hk),
+            strip_trailing_key=strip_code,
+        )
+
+    def capture_issue_report(
+        self,
+        source: str = "hotkey",
+        note: str = "",
+        strip_trailing_key: Optional[int] = None,
+    ) -> dict:
+        """Freeze the rolling in-memory flight recorder and append a local JSONL report."""
+        current_layout = self.layout_mgr.get_current_layout()
+        if current_layout:
+            self._last_observed_layout = current_layout
+
+        buf_rendered = (
+            {lay: render_keystrokes(self._word_buf, lay) for lay in self.config.layouts}
+            if self._word_buf
+            else {}
+        )
+        word_chain_data = [
+            {
+                "layout": w.layout,
+                "text": w.text,
+                "trigger": keycode_name(w.trigger.code) if w.trigger else None,
+                "back_correctable": w.back_correctable,
+            }
+            for w in self._word_chain
+        ]
+        last_auto_data = None
+        if self._last_auto is not None:
+            last_auto_data = {
+                "from_layout": self._last_auto.from_layout,
+                "to_layout": self._last_auto.to_layout,
+                "from_text": self._last_auto.from_text,
+                "to_text": self._last_auto.to_text,
+                "reason": self._last_auto.reason,
+            }
+        state = {
+            "enabled": self.enabled,
+            "passthrough": self._passthrough,
+            "buf_poisoned": self._buf_poisoned,
+            "word_mid_switched": self._word_mid_switched,
+            "word_buf_keys": [[ks.code, ks.shift] for ks in self._word_buf],
+            "word_buf_rendered": buf_rendered,
+            "word_chain": word_chain_data,
+            "last_auto": last_auto_data,
+            "config": {
+                "layouts": list(self.config.layouts),
+                "min_word_length": self.config.min_word_length,
+                "mid_word_switch": self.config.mid_word_switch,
+                "switch_on_shortcut": self.config.switch_on_shortcut,
+                "minor_typo_correction": self.config.minor_typo_correction,
+            },
+        }
+
+        def _score_keys(ks_list: List[KeyStroke]) -> Dict[str, dict]:
+            scores = self.detector.score_all(ks_list, self.config.layouts)
+            return {
+                lay: {
+                    "text": sc.text,
+                    "lm": round(sc.lm_score, 4),
+                    "zipf": round(sc.zipf, 3),
+                    "total": round(sc.total, 4),
+                }
+                for lay, sc in scores.items()
+            }
+
+        snapshot = self._flight_recorder.build_snapshot(
+            source=source,
+            note=note,
+            current_layout=current_layout,
+            state=state,
+            score_keys_fn=_score_keys,
+            strip_trailing_key=strip_trailing_key,
+        )
+        saved = append_report(snapshot, path=self._reports_path)
+        log.info("Captured issue report #%s (%s): %s", saved["id"], source, saved["summary"])
+        self._notify(f"Saved issue #{saved['id']}: {saved['summary']}")
+        return saved
+
+    def _track_double_tap_state(
+        self, hotkey_id: str, state: _DoubleTapState, code: int, val: int
+    ) -> bool:
+        hk_code = _DOUBLE_TAP_HOTKEY_CODE.get(hotkey_id)
         if hk_code is None:
-            self._hk_clean = False
-            return
+            state.clean = False
+            return False
         if code != hk_code:
             if val == 1:
-                self._hk_clean = False
-            return
+                state.clean = False
+            return False
         all_held_mods = self._held_mods | self._held_shift
         if val == 1:
             if all_held_mods == {hk_code}:
-                self._hk_down_at = time.monotonic()
-                self._hk_clean = True
+                state.down_at = time.monotonic()
+                state.clean = True
             else:
-                self._hk_clean = False
+                state.clean = False
         elif val == 0:
-            if self._hk_clean and not all_held_mods:
+            if state.clean and not all_held_mods:
                 now = time.monotonic()
-                tap_dur_ms = (now - self._hk_down_at) * 1000.0
+                tap_dur_ms = (now - state.down_at) * 1000.0
                 if tap_dur_ms <= 260.0:
-                    if (now - self._last_hk_tap) * 1000.0 <= self.config.manual_hotkey_window_ms:
-                        self._last_hk_tap = 0.0
-                        self._hk_clean = False
-                        self._on_manual_hotkey()
-                    else:
-                        self._last_hk_tap = now
+                    if (now - state.last_tap) * 1000.0 <= self.config.manual_hotkey_window_ms:
+                        state.last_tap = 0.0
+                        state.clean = False
+                        return True
+                    state.last_tap = now
                 else:
-                    self._last_hk_tap = 0.0
-            self._hk_clean = False
+                    state.last_tap = 0.0
+            state.clean = False
+        return False
+
+    def _track_double_tap_hotkey(self, code: int, val: int) -> None:
+        if self._track_double_tap_state(self.config.toggle_hotkey, self._toggle_hk, code, val):
+            self._on_manual_hotkey()
+        if self.config.report_hotkey != self.config.toggle_hotkey:
+            if self._track_double_tap_state(self.config.report_hotkey, self._report_hk, code, val):
+                self._on_report_hotkey()
+        else:
+            self._report_hk.clean = False
 
     def _handle_event(
         self,
@@ -1679,6 +1908,24 @@ class AutoSwitchDaemon:
         code = ev.code
         val = ev.value
         self._update_key_state(ev)
+
+        if (
+            val == 1
+            and code not in SHIFT_KEYS
+            and code not in NON_SHIFT_MODIFIERS
+            and code not in MOUSE_BUTTONS
+        ) or self._last_observed_layout is None:
+            cur_lay = self.layout_mgr.get_current_layout()
+            if cur_lay:
+                self._last_observed_layout = cur_lay
+        self._flight_recorder.record_event(
+            code=code,
+            value=val,
+            layout=self._last_observed_layout,
+            shift=bool(self._held_shift),
+            mods=self._held_mods,
+            is_pointer=ev.is_pointer,
+        )
 
         # Mouse button press clears buffer (pointer devices are never grabbed)
         if code in MOUSE_BUTTONS:
@@ -1704,7 +1951,8 @@ class AutoSwitchDaemon:
             return
 
         if val == 1:
-            self._hk_clean = False
+            self._toggle_hk.clean = False
+            self._report_hk.clean = False
 
         # Single-key toggle hotkeys (Scroll Lock, Pause / Break) when no modifiers are held
         sk_code = _SINGLE_KEY_HOTKEY_CODE.get(self.config.toggle_hotkey)
@@ -1716,6 +1964,18 @@ class AutoSwitchDaemon:
                 return
             self._forward(code, val)
             return
+
+        # Single-key report hotkeys (Scroll Lock, Pause / Break) when no modifiers are held
+        if self.config.report_hotkey != self.config.toggle_hotkey:
+            rk_code = _SINGLE_KEY_HOTKEY_CODE.get(self.config.report_hotkey)
+            if rk_code is not None and code == rk_code:
+                if val == 1 and not self._held_mods and not self._held_shift:
+                    self._on_report_hotkey()
+                    return
+                if val == 0 and not self._held_mods and not self._held_shift:
+                    return
+                self._forward(code, val)
+                return
 
         # Any key release: always forward
         if val == 0:
@@ -1976,9 +2236,9 @@ class AutoSwitchDaemon:
                 raw = conn.recv(4096).decode("utf-8", errors="replace").strip()
             except OSError:
                 return
-            parts = raw.split()
+            parts = raw.split(None, 1)
             cmd = parts[0] if parts else "status"
-            arg = parts[1] if len(parts) > 1 else ""
+            arg = parts[1].strip() if len(parts) > 1 else ""
             resp = self._dispatch_ipc(cmd, arg)
             try:
                 conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
@@ -1986,6 +2246,7 @@ class AutoSwitchDaemon:
                 pass
 
     def _dispatch_ipc(self, cmd: str, arg: str = "") -> dict:
+        captured_report: Optional[dict] = None
         if cmd == "toggle":
             self.set_enabled(not self.enabled, source="ipc")
         elif cmd == "pause":
@@ -1999,6 +2260,10 @@ class AutoSwitchDaemon:
                 self.set_minor_typo_correction(False)
         elif cmd == "hotkey" and arg:
             self.set_toggle_hotkey(arg)
+        elif cmd == "report_hotkey" and arg:
+            self.set_report_hotkey(arg)
+        elif cmd == "report":
+            captured_report = self.capture_issue_report(source="ipc", note=arg)
         elif cmd == "quit":
             self.request_quit()
         elif cmd == "reload":
@@ -2009,11 +2274,12 @@ class AutoSwitchDaemon:
             self._refresh_tray()
             log.info("Reloaded config and word lists")
 
-        return {
+        resp = {
             "running": self.running,
             "enabled": self.enabled,
             "minor_typo_correction": self.config.minor_typo_correction,
             "toggle_hotkey": self.config.toggle_hotkey,
+            "report_hotkey": self.config.report_hotkey,
             "pid": os.getpid(),
             "uptime_s": int(time.time() - self._started_at),
             "current_layout": self.layout_mgr.get_current_layout(),
@@ -2027,6 +2293,13 @@ class AutoSwitchDaemon:
             "switch_count": self._switch_count,
             "recent_switches": list(self._recent_switches),
         }
+        if captured_report is not None:
+            resp["report"] = {
+                "id": captured_report["id"],
+                "summary": captured_report["summary"],
+                "note": captured_report["note"],
+            }
+        return resp
 
     def _start_tray(self) -> None:
         if not self._owns_vkbd or not self.config.tray_enabled:

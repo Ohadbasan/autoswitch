@@ -27,6 +27,10 @@ def control_socket_path() -> Path:
     return runtime_dir() / "autoswitch.sock"
 
 
+def reports_path() -> Path:
+    return config_dir() / "reports.jsonl"
+
+
 # Keyboard-only toggle hotkeys (shown in taskbar/tray menu and selectable via config/CLI)
 TOGGLE_HOTKEY_OPTIONS: list[tuple[str, str]] = [
     ("double_rshift", "Double-tap Right Shift"),
@@ -63,6 +67,8 @@ class Config:
     minor_typo_correction: bool = True
     # Customizable keyboard-only toggle hotkey (see TOGGLE_HOTKEY_OPTIONS)
     toggle_hotkey: str = "double_rshift"
+    # Customizable keyboard-only issue-capture hotkey (saves rolling flight-recorder snapshot locally)
+    report_hotkey: str = "double_rctrl"
     # Legacy flag kept for backwards compatibility with older config.json files
     manual_hotkey_enabled: bool = True
     manual_hotkey_window_ms: int = 380
@@ -93,6 +99,8 @@ class Config:
                 setattr(cfg, k, v)
         if cfg.toggle_hotkey not in VALID_TOGGLE_HOTKEYS:
             cfg.toggle_hotkey = "double_rshift"
+        if cfg.report_hotkey not in VALID_TOGGLE_HOTKEYS:
+            cfg.report_hotkey = "double_rctrl"
         if not cfg.manual_hotkey_enabled and "toggle_hotkey" not in data:
             cfg.toggle_hotkey = "none"
         return cfg
@@ -107,6 +115,7 @@ class Config:
             "switch_on_shortcut": self.switch_on_shortcut,
             "minor_typo_correction": self.minor_typo_correction,
             "toggle_hotkey": self.toggle_hotkey,
+            "report_hotkey": self.report_hotkey,
             "manual_hotkey_enabled": self.toggle_hotkey != "none",
             "manual_hotkey_window_ms": self.manual_hotkey_window_ms,
             "tray_enabled": self.tray_enabled,

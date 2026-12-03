@@ -311,3 +311,14 @@ ALL_UINPUT_KEYS = sorted(
     | set(range(352, 536))
     | {KEY_KEYBOARD}
 )
+
+KEYCODE_NAMES: Dict[int, str] = {
+    v: k
+    for k, v in list(globals().items())
+    if (k.startswith("KEY_") or k.startswith("BTN_")) and isinstance(v, int)
+}
+
+
+def keycode_name(code: int) -> str:
+    """Return a human-readable evdev key name (e.g. 'KEY_A', 'BTN_LEFT')."""
+    return KEYCODE_NAMES.get(code, f"KEY_{code}")
