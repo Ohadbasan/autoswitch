@@ -1559,6 +1559,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("use my lknedin", "use my linkedin "),
             ("secret encyption at rest", "secret encryption at rest "),
             ("don't havewebhook permissions?", "don't have webhook permissions?"),
+            ("modals ar ea ppor expeirence on mobile", "modals are a poor experience on mobile "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1584,6 +1585,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("sopmoe", "some"),
             ("lknedin", "linkedin"),
             ("corect)", "correct)"),
+            ("ppor", "poor"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))

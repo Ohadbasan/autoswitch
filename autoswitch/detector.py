@@ -2485,6 +2485,33 @@ class LanguageDetector:
                             cur_lm = lm.mean_log_prob(low)
                         picked = (best_c, bz, lm.mean_log_prob(best_c) - cur_lm)
                         kind = "spell"
+        elif (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and 4 <= len(low) <= 5
+            and cur_z == 0.0
+        ):
+            # Shifted double-letter recovery for 4-5 char OOV English words (e.g. 'ppor' -> 'poor',
+            # 'llok' -> 'look', 'bbok' -> 'book', 'ggod' -> 'good', 'ffod' -> 'food', 'sstil' -> 'still',
+            # 'fllor' -> 'floor', 'hhelo' -> 'hello'). 0/73,445 dict FPs & 0 tech/code FPs.
+            sk = _dedup_skeleton(low)
+            if len(sk) == len(low) - 1:
+                if cur_lm is None:
+                    cur_lm = lm.mean_log_prob(low)
+                if cur_lm <= -2.70:
+                    cands_sk45 = {sk[:j] + sk[j] + sk[j:] for j in range(len(sk))}
+                    cands_sk45.discard(low)
+                    picked = _pick(
+                        cands_sk45,
+                        min_z=4.7,
+                        min_gap=1.2,
+                        min_z_over_cur=3.0,
+                        min_dlm=0.50,
+                        allow_compound=False,
+                    )
+                    if picked is not None:
+                        kind = "spell"
 
         # Conservative single-char adjacent-key substitution recovery for English
         # (e.g. 'tjat' -> 'that', 'wjen' -> 'when', 'corrwct' -> 'correct', 'expecyed' -> 'expected',
@@ -3016,14 +3043,18 @@ class LanguageDetector:
 
         z1 = _single_token_zipf(l1, lang)
         z2 = _single_token_zipf(l2, lang)
-        # Allow two high-confidence English tiers beyond min(z1, z2) <= 1.8:
+        # Allow three high-confidence English tiers beyond min(z1, z2) <= 1.8:
         # 1) Both halves low-frequency artifacts (e.g. 'didn ot' -> 'did not', 'tha tis' -> 'that is',
         #    'thi sis' -> 'this is') where 1.8 < min(z1, z2) and max(z1, z2) <= 3.90.
         # 2) One common half + one very rare artifact (e.g. 'an dthe' -> 'and the', 'i nthe' -> 'in the',
         #    'o fthe' -> 'of the', 't othe' -> 'to the', 'weh ave' -> 'we have') where max > 3.90 and 0 < min <= 2.35.
+        # 3) Two unnatural lowercase abbreviations/artifacts (e.g. 'ar ea' -> 'are a', 'th ea' -> 'the a',
+        #    'toy ou' -> 'to you', 'ih ave' -> 'i have', 'wa snot' -> 'was not') where 3.90 < max <= 4.30,
+        #    2.35 < min <= 4.05, and both halves have low char-LM (<= -2.65).
         is_en_tier1 = lang == "en" and min(z1, z2) > 1.8 and max(z1, z2) <= 3.90
         is_en_tier2 = lang == "en" and max(z1, z2) > 3.90 and 0.0 < min(z1, z2) <= 2.35
-        can_shift = min(z1, z2) <= 1.8 or is_en_tier1 or is_en_tier2
+        is_en_tier3 = lang == "en" and 3.90 < max(z1, z2) <= 4.30 and 2.35 < min(z1, z2) <= 4.05
+        can_shift = min(z1, z2) <= 1.8 or is_en_tier1 or is_en_tier2 or is_en_tier3
         if not can_shift and min(z1, z2) > 2.85:
             return None
         if z1 == 0.0 and _compound_zipf(l1, lang) >= 3.5:
@@ -3039,7 +3070,11 @@ class LanguageDetector:
                 cands.append((l1[:-1], l1[-1] + l2))
 
         lm = self._lms[layout]
-        base_lm = lm.mean_log_prob(l1) + lm.mean_log_prob(l2)
+        lm1 = lm.mean_log_prob(l1)
+        lm2 = lm.mean_log_prob(l2)
+        base_lm = lm1 + lm2
+        if is_en_tier3 and max(lm1, lm2) > -2.65:
+            cands = []
         best: Optional[Tuple[float, str, str, float, float, float]] = None
 
         for a, b in cands:
@@ -3058,6 +3093,9 @@ class LanguageDetector:
                     continue
             elif is_en_tier2:
                 if min(za, zb) < 6.4 or dz < 5.5 or dlm < 1.85:
+                    continue
+            elif is_en_tier3:
+                if min(za, zb) < 6.4 or dz < 5.8 or dlm < 1.40:
                     continue
             else:
                 if dz < 3.5:

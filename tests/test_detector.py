@@ -935,10 +935,40 @@ class TestDetector(unittest.TestCase):
             ("hapen", "happen"),
             ("adition", "addition"),
             ("imediate", "immediate"),
+            ("ppor", "poor"),
+            ("Ppor", "Poor"),
+            ("llok", "look"),
+            ("bbok", "book"),
+            ("ggod", "good"),
+            ("ffod", "food"),
+            ("sstil", "still"),
+            ("fllor", "floor"),
+            ("hhelo", "hello"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
             self.assertEqual(res.to_text, expected)
+
+        # Space-shift Tier 3: two unnatural lowercase abbreviations/artifacts ('ar ea' -> 'are a', etc.)
+        for w1, w2, expected in [
+            ("ar", "ea", "are a"),
+            ("th", "ea", "the a"),
+            ("toy", "ou", "to you"),
+            ("ih", "ave", "i have"),
+            ("wa", "snot", "was not"),
+        ]:
+            res_ss = self.det.suggest_space_shift_typo(
+                string_to_keystrokes(w1, "us"), string_to_keystrokes(w2, "us"), "us"
+            )
+            self.assertIsNotNone(res_ss, f"Expected space-shift fix for {w1!r} {w2!r}")
+            self.assertEqual(res_ss.to_text, expected)
+        for w1, w2 in [("AR", "EA"), ("park", "ave"), ("inn", "ot"), ("ally", "ou")]:
+            self.assertIsNone(
+                self.det.suggest_space_shift_typo(
+                    string_to_keystrokes(w1, "us"), string_to_keystrokes(w2, "us"), "us"
+                ),
+                f"False positive space-shift on {w1!r} {w2!r}",
+            )
 
         # Missing space before compound/medium-freq words ('havewebhook' -> 'have webhook')
         for typed, expected in [
@@ -962,6 +992,7 @@ class TestDetector(unittest.TestCase):
             "systemd", "wayland", "xserver", "kushnir", "shlomit", "cgroups", "vmlinuz",
             "deceasing", "notwithstanding", "therewithal", "whatsoever", "heretofore",
             "webhook", "autoswitch", "opencode",
+            "mmio", "mmap", "sshd", "ttys", "uuid", "ggml", "gguf", "llvm", "ttft", "llms", "ddns",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
