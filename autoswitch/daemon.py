@@ -181,6 +181,7 @@ class AutoSwitchDaemon:
         self._word_idle_corrected = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
+        self._poison_saw_char = False
         self._last_bs_time = 0.0
         self._last_key_time = 0.0
         self._just_selected_all = False
@@ -281,6 +282,7 @@ class AutoSwitchDaemon:
         self._word_idle_corrected = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
+        self._poison_saw_char = False
         self._just_selected_all = False
         if clear_history:
             self._last_completed = None
@@ -1347,6 +1349,7 @@ class AutoSwitchDaemon:
         self._word_idle_corrected = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
+        self._poison_saw_char = False
         self._just_selected_all = False
         is_enter = is_enter_key(trigger.code)
 
@@ -2360,6 +2363,7 @@ class AutoSwitchDaemon:
                 # Deleting a Ctrl+A / Cmd+A selection leaves an empty field; never poison.
                 self._buf_poisoned = False
                 self._poison_bs_count = 0
+                self._poison_saw_char = False
                 return
             if self._word_buf:
                 self._word_buf.pop()
@@ -2375,8 +2379,10 @@ class AutoSwitchDaemon:
                 self._word_mid_switched = False
                 self._buf_poisoned = False
                 self._poison_bs_count = 0
+                self._poison_saw_char = False
             else:
                 self._buf_poisoned = True
+                self._poison_saw_char = False
                 self._poison_bs_count += 2 if val == 2 else 1
                 self._last_bs_time = time.monotonic()
                 if self._poison_bs_count >= 2:
@@ -2393,13 +2399,16 @@ class AutoSwitchDaemon:
                     self._pending_typo_undo = (t_lay, t_norm, t_ts, t_bs, False)
                 else:
                     self._pending_typo_undo = None
-            if self._buf_poisoned and not self._word_buf:
+            if self._buf_poisoned and not self._word_buf and not self._poison_saw_char:
                 if (
                     self._poison_bs_count >= 4
                     or (time.monotonic() - self._last_bs_time) >= 0.45
                 ):
                     self._buf_poisoned = False
                     self._poison_bs_count = 0
+                    self._poison_saw_char = False
+            if self._buf_poisoned and val == 1:
+                self._poison_saw_char = True
 
             # Hebrew proclitic + '-' boundary (e.g. 'ש-worker', 'ב-github', 'ה-backend', 'שה-server'):
             # Keep the Hebrew prefix untouched and start a fresh word right after '-' so the

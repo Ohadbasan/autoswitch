@@ -1578,6 +1578,10 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("yes plz. why doesn't it auto dupate", "yes plz. why doesn't it auto update "),
             ("no its for dekstop", "no its for desktop "),
             ("actually grab it from mty meail", "actually grab it from my email "),
+            ("is gemiin down", "is gemini down "),
+            ("i seea spike of 503", "i see a spike of 503 "),
+            ("uri.valevski@gmial.com", "uri.valevski@gmail.com "),
+            ("says withdrawas are paused", "says withdrawals are paused "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1607,6 +1611,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("dupate", "update"),
             ("dekstop", "desktop"),
             ("meail", "email"),
+            ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))
@@ -1621,6 +1626,33 @@ class TestDaemonPassthrough(unittest.TestCase):
         dm_myt.process_events(_tap_keystrokes(d_myt, string_to_keystrokes("myt", "us"), trailing_space=False))
         self.assertFalse(dm_myt._try_idle_correction(now=dm_myt._last_key_time + 0.40))
         self.assertEqual(d_myt.text, "myt")
+
+        # Hebrew end-to-end: 'זה גם מתקןם' -> 'זה גם מתקן ', 'אני ראוה שהמצב' -> 'אני רואה שהמצב '
+        d_he, dm_he = self._make_daemon("il")
+        for w in ["זה", "גם", "מתקןם", "אני", "ראוה", "שהמצב"]:
+            dm_he.process_events(_tap_keystrokes(d_he, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d_he.text, "זה גם מתקן אני רואה שהמצב ")
+        self.assertEqual(d_he.layout, "il")
+
+        # Poisoned buffer after Backspace must NEVER unpoison mid-word (Report #18 regression:
+        # typing 'hjere' starting <0.45s after BS must stay poisoned through the whole word
+        # rather than recording only the tail 're' once 0.45s elapses mid-word).
+        d_ps, dm_ps = self._make_daemon("us")
+        d_ps.text = "keep "
+        dm_ps.process_events([
+            d_ps.physical_event(KEY_BACKSPACE, 1),
+            d_ps.physical_event(KEY_BACKSPACE, 0),
+        ])
+        self.assertTrue(dm_ps._buf_poisoned)
+        # First 3 letters typed quickly (<0.45s after BS) stay poisoned
+        dm_ps.process_events(_tap_keystrokes(d_ps, string_to_keystrokes("hje", "us"), trailing_space=False))
+        self.assertTrue(dm_ps._buf_poisoned)
+        self.assertEqual(dm_ps._word_buf, [])
+        # Simulate >0.5s elapsing before the remaining letters 're': must STILL stay poisoned!
+        dm_ps._last_bs_time -= 0.60
+        dm_ps.process_events(_tap_keystrokes(d_ps, string_to_keystrokes("re", "us"), trailing_space=False))
+        self.assertTrue(dm_ps._buf_poisoned)
+        self.assertEqual(dm_ps._word_buf, [])
 
         # 5) Stale double space (>10s pause) does not collapse unexpectedly
         desktop4, daemon4 = self._make_daemon("us")

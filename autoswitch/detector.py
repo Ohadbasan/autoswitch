@@ -257,6 +257,57 @@ _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
     ),
 }
 
+# Hebrew context-disambiguated lookbehind typos where a rare/literary form collides with
+# a common verb swap (e.g. 'אני ראוה' -> 'אני רואה', while keeping 'חלון ראוה' untouched).
+_HE_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
+    "ראוה": (
+        (
+            frozenset({
+                "אני", "אתה", "את", "הוא", "היא", "לא", "גם", "כבר",
+                "עוד", "רק", "ממש", "פשוט", "תמיד", "עדיין",
+            }),
+            "רואה",
+        ),
+    ),
+}
+
+# Unambiguous major email-provider domain typos (e.g. 'user@gmial.com' -> 'user@gmail.com').
+_EN_EMAIL_DOMAIN_TYPOS: Dict[str, str] = {
+    "gmial.com": "gmail.com",
+    "gamil.com": "gmail.com",
+    "gmal.com": "gmail.com",
+    "gmaill.com": "gmail.com",
+    "gmali.com": "gmail.com",
+    "gnail.com": "gmail.com",
+    "gmail.con": "gmail.com",
+    "gmail.cmo": "gmail.com",
+    "gmail.ocm": "gmail.com",
+    "gmail.cm": "gmail.com",
+    "hotmial.com": "hotmail.com",
+    "hotmal.com": "hotmail.com",
+    "hotmaill.com": "hotmail.com",
+    "hotmail.con": "hotmail.com",
+    "outlok.com": "outlook.com",
+    "outllok.com": "outlook.com",
+    "outloook.com": "outlook.com",
+    "outlook.con": "outlook.com",
+    "yaho.com": "yahoo.com",
+    "yahooo.com": "yahoo.com",
+    "yhaoo.com": "yahoo.com",
+    "yahoo.con": "yahoo.com",
+    "icloud.con": "icloud.com",
+    "icoud.com": "icloud.com",
+    "protonmial.com": "protonmail.com",
+    "protonmal.com": "protonmail.com",
+    "protonmail.con": "protonmail.com",
+}
+
+# Unambiguous lowercase English <verb/prep> + 'a' missing-space merges (0 dict words;
+# capitalized forms like 'Seea' / 'Finda' are protected via `not is_title`).
+_EN_SPLIT_TRAILING_A = frozenset({
+    "seea", "havea", "makea", "takea", "usea", "froma", "witha", "needa", "finda", "givea",
+})
+
 # Characters that unequivocally mark code, numbers, URLs, emails, or shell syntax
 NON_PROSE_CHARS = set("0123456789_@=+*&|$#%^~\\<>")
 
@@ -1477,11 +1528,42 @@ class LanguageDetector:
         Very conservative by design (~0.00% false positives on real words, slang, names & code)."""
         if layout not in self._lms or layout not in LAYOUT_TO_LANG:
             return None
-        if len(keys) < 3 or len(keys) > 28:
+        if len(keys) < 3 or len(keys) > 48:
             return None
 
         word = render_keystrokes(keys, layout)
         if not word:
+            return None
+
+        # Fast-path unambiguous major email-provider domain typos (e.g. 'user@gmial.com' -> 'user@gmail.com')
+        # before NON_PROSE_CHARS filters out '@'.
+        if layout == "us" and word.count("@") == 1:
+            core_em = _strip_outer_punct(word, layout)
+            if "@" in core_em:
+                local_em, dom_em = core_em.split("@", 1)
+                fixed_dom = _EN_EMAIL_DOMAIN_TYPOS.get(dom_em.lower())
+                if (
+                    fixed_dom
+                    and local_em
+                    and dom_em.islower()
+                    and all(c.isalnum() or c in "._+-" for c in local_em)
+                ):
+                    idx_em = word.find(core_em)
+                    fixed_em = word[:idx_em] + local_em + "@" + fixed_dom + word[idx_em + len(core_em) :]
+                    fixed_em_keys = string_to_keystrokes(fixed_em, layout)
+                    if fixed_em_keys and fixed_em != word:
+                        return TypoDecision(
+                            layout=layout,
+                            from_text=word,
+                            to_text=fixed_em,
+                            keys=fixed_em_keys,
+                            kind="email",
+                            reason=f"typo:email(@{dom_em}->@{fixed_dom})",
+                            to_zipf=5.0,
+                        )
+            return None
+
+        if len(keys) > 28:
             return None
         if any(c in NON_PROSE_CHARS for c in word) or word.startswith("-"):
             return None
@@ -1971,7 +2053,10 @@ class LanguageDetector:
         cands_ins_long: Set[str] = set()
         cands_ins_med: Set[str] = set()
         key_pos = _KEY_POS.get(layout)
-        if (len(low) >= 5 or (layout == "il" and len(low) == 4)) and cur_z == 0.0 and key_pos:
+        if (
+            len(low) >= 5
+            or (layout == "il" and (len(low) == 4 or (he_internal_sofit and len(low) >= 3)))
+        ) and cur_z == 0.0 and key_pos:
             if (
                 layout == "us"
                 and not has_apos
@@ -2188,6 +2273,18 @@ class LanguageDetector:
                 )
                 if picked is not None:
                     kind = "swap"
+            if picked is None and len(low) == 6 and cur_lm <= -3.00:
+                # 6-char OOV English adjacent-swap into solid medium-freq words (3.1 <= z < 3.6,
+                # e.g. 'gemiin' -> 'gemini', w_lm=-3.30, Δlm=+0.66). 0/73,445 dict FPs.
+                picked = _pick(
+                    cands_swap,
+                    min_z=3.1,
+                    min_gap=1.0,
+                    min_z_over_cur=2.6,
+                    min_dlm=0.55,
+                )
+                if picked is not None:
+                    kind = "swap"
         elif (
             layout == "us"
             and cur_z == 0.0
@@ -2335,7 +2432,7 @@ class LanguageDetector:
                         min_z=3.4,
                         min_gap=1.3,
                         min_z_over_cur=2.8,
-                        min_dlm=0.04,
+                        min_dlm=0.02,
                     )
             if (
                 picked is None
@@ -2381,7 +2478,19 @@ class LanguageDetector:
                 kind = "omit"
 
         if picked is None and cands_ins:
-            if layout == "il" and not he_sofit_err:
+            if layout == "il" and he_internal_sofit:
+                # Impossible internal Hebrew final-sofit letter (e.g. 'מתקןם' -> 'מתקן',
+                # 'כמובןם' -> 'כמובן', 'זמןם' -> 'זמן', 'איןם' -> 'אין', 'כןם' -> 'כן'):
+                # no valid Hebrew word ever has a final-form letter before the last char.
+                picked = _pick(
+                    cands_ins,
+                    min_z=3.5,
+                    min_gap=1.3,
+                    min_z_over_cur=3.0,
+                    min_dlm=0.50,
+                    allow_compound=False,
+                )
+            elif layout == "il" and not he_sofit_err:
                 # Hebrew's rich binyan/proclitic morphology causes many valid 5-8 char OOV words
                 # (e.g. 'הוטרגת', 'הוטרדת', 'הוחלפת', 'הוטבעת') to sit 1 adjacent key from a
                 # medium-frequency word ('הורגת', 'הורדת', 'החלפת', 'הטבעת'). Require high Zipf
@@ -3433,7 +3542,7 @@ class LanguageDetector:
             return None
 
         if layout == "us":
-            if len(core) < 5:
+            if len(core) < 5 and core not in _EN_SPLIT_TRAILING_A:
                 return None
             is_title = core[0].isupper() and core[1:].islower()
             if not (core.islower() or is_title):
@@ -3564,6 +3673,14 @@ class LanguageDetector:
                     score = min(za, zb) + dlm
                     if best is None or score > best[0]:
                         best = (score, a, b_out, za, zb, dlm)
+            if best is None and not is_title and low in _EN_SPLIT_TRAILING_A:
+                a_ta = low[:-1]
+                za_ta = _single_token_zipf(a_ta, "en")
+                zb_ta = _single_token_zipf("a", "en")
+                dlm_ta = (
+                    (lm.mean_log_prob(a_ta) * len(a_ta) + lm.mean_log_prob("a")) / len(low)
+                ) - w_lm
+                best = (min(za_ta, zb_ta) + dlm_ta, a_ta, "a", za_ta, zb_ta, dlm_ta)
         elif lang == "he":
             if cur_z >= 1.8:
                 return None
@@ -3631,7 +3748,7 @@ class LanguageDetector:
         - Lookahead (`replaces_prev_word=True`): `cur_word` clarifies `prev_word` after the fact
           (e.g. 'thnk you' -> 'thank you', 'thnk about' -> 'think about', 'fadt as' -> 'fast as',
           'amd the' -> 'and the', 'amd i' -> 'and i')."""
-        if layout != "us" or layout not in self._lms:
+        if layout not in ("us", "il") or layout not in self._lms:
             return None
         if not (1 <= len(prev_keys) <= 24 and 1 <= len(cur_keys) <= 24):
             return None
@@ -3647,8 +3764,36 @@ class LanguageDetector:
         c2 = _strip_outer_punct(w2, layout)
         if not c1 or not c2:
             return None
-        l1 = c1.lower()
-        l2 = c2.lower()
+        l1 = c1.lower() if layout == "us" else c1
+        l2 = c2.lower() if layout == "us" else c2
+
+        # Hebrew lookbehind context disambiguation (e.g. 'אני ראוה' -> 'אני רואה'; keeps 'חלון ראוה')
+        if layout == "il":
+            if (
+                l2 in _HE_CTX_AFTER_PREV
+                and w2 not in self.ignore_words
+                and l2 not in self.ignore_words
+            ):
+                for prev_set, replacement in _HE_CTX_AFTER_PREV[l2]:
+                    if l1 in prev_set:
+                        idx2 = w2.find(c2)
+                        fixed_w2 = w2[:idx2] + replacement + w2[idx2 + len(c2) :]
+                        k2 = string_to_keystrokes(fixed_w2, layout)
+                        if k2 and fixed_w2 != w2:
+                            tz = _single_token_zipf(replacement, "he")
+                            return (
+                                TypoDecision(
+                                    layout=layout,
+                                    from_text=w2,
+                                    to_text=fixed_w2,
+                                    keys=k2,
+                                    kind="ctx",
+                                    reason=f"typo:ctx(after:{l1}, z:{tz:.1f})",
+                                    to_zipf=tz,
+                                ),
+                                False,
+                            )
+            return None
 
         # 1) Lookbehind: prev_word disambiguates cur_word (zero extra backspaces)
         if (

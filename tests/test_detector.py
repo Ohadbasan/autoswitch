@@ -1000,6 +1000,14 @@ class TestDetector(unittest.TestCase):
             ("bgy", "by"),
             ("ijt", "it"),
             ("wqe", "we"),
+            ("gemiin", "gemini"),
+            ("withdrawas", "withdrawals"),
+            ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
+            ("alice@gamil.com", "alice@gmail.com"),
+            ("bob@gmail.con", "bob@gmail.com"),
+            ("dev@hotmial.com", "dev@hotmail.com"),
+            ("user@outlok.com", "user@outlook.com"),
+            ("me@protonmial.com", "me@protonmail.com"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
@@ -1034,6 +1042,10 @@ class TestDetector(unittest.TestCase):
             ("theopencode", "the opencode"),
             ("havetailscale", "have tailscale"),
             ("thispermission", "this permission"),
+            ("seea", "see a"),
+            ("havea", "have a"),
+            ("makea", "make a"),
+            ("froma", "from a"),
         ]:
             res = self.det.suggest_missing_space_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected missing-space split for {typed!r} -> {expected!r}")
@@ -1054,6 +1066,7 @@ class TestDetector(unittest.TestCase):
             "uwsgi", "glibc", "btrfs", "nmcli", "evdev", "dmesg", "lsblk", "lspci",
             "Myt", "MYT", "IFD", "awt", "bge", "bne", "odf", "tfo", "mne", "qat", "azt", "wriest",
             "zurich", "england", "alines", "ginat", "odr", "okr", "Mty", "MTY", "uman",
+            "Seea", "oura", "alice@gmail.com", "user@example.com", "kreaken",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1063,6 +1076,31 @@ class TestDetector(unittest.TestCase):
                 self.det.suggest_missing_space_typo(string_to_keystrokes(safe, "us"), "us"),
                 f"False positive split on {safe!r}",
             )
+
+        # Hebrew internal-sofit adjacent-key insertion ('מתקןם' -> 'מתקן', 'כןם' -> 'כן', 'איןם' -> 'אין')
+        for typed_he, expected_he in [
+            ("מתקןם", "מתקן"),
+            ("כמובןם", "כמובן"),
+            ("זמןם", "זמן"),
+            ("איןם", "אין"),
+            ("כןם", "כן"),
+        ]:
+            res_he = self.det.suggest_minor_typo(string_to_keystrokes(typed_he, "il"), "il")
+            self.assertIsNotNone(res_he, f"Expected Hebrew typo fix for {typed_he!r} -> {expected_he!r}")
+            self.assertEqual(res_he.to_text, expected_he)
+
+        # Hebrew lookbehind context disambiguation ('אני ראוה' -> 'אני רואה'; keeps 'חלון ראוה')
+        res_ctx_he = self.det.suggest_context_typo(
+            string_to_keystrokes("אני", "il"), string_to_keystrokes("ראוה", "il"), "il"
+        )
+        self.assertIsNotNone(res_ctx_he)
+        self.assertEqual(res_ctx_he[0].to_text, "רואה")
+        self.assertFalse(res_ctx_he[1])
+        self.assertIsNone(
+            self.det.suggest_context_typo(
+                string_to_keystrokes("חלון", "il"), string_to_keystrokes("ראוה", "il"), "il"
+            )
+        )
 
 
 if __name__ == "__main__":
