@@ -787,13 +787,17 @@ class AutoSwitchDaemon:
 
         if typo is not None:
             # Only apply mid-pause single-word typos where the user already typed past the error
-            # (same final char, not an omission or trailing double-letter like 'congressionall',
+            # (same final char, not an unclosed omission or trailing double-letter like 'congressionall',
             # and solid target frequency for short words so rare name prefixes stay untouched).
+            # When the word already ends with closing punctuation (e.g. 'corect)'), omissions are safe
+            # because the word itself is finished.
+            closed_punct = rendered[-1] in '.,!?;:)]}"\''
             min_idle_z = 3.8 if len(rendered) <= 6 else 3.5
             if (
                 not typo.to_text
                 or typo.to_text[-1].lower() != rendered[-1].lower()
-                or typo.kind in ("omit", "case")
+                or typo.kind == "case"
+                or (typo.kind == "omit" and not closed_punct)
                 or typo.to_zipf < min_idle_z
                 or (
                     typo.kind == "repeat"

@@ -925,9 +925,32 @@ class TestDetector(unittest.TestCase):
             ("prbolms", "problems"),
             ("mssaegs", "messages"),
             ("paltfrm", "platform"),
+            ("encyption", "encryption"),
+            ("corect", "correct"),
+            ("corect)", "correct)"),
+            ("beter", "better"),
+            ("ofice", "office"),
+            ("efect", "effect"),
+            ("folow", "follow"),
+            ("hapen", "happen"),
+            ("adition", "addition"),
+            ("imediate", "immediate"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
+            self.assertEqual(res.to_text, expected)
+
+        # Missing space before compound/medium-freq words ('havewebhook' -> 'have webhook')
+        for typed, expected in [
+            ("havewebhook", "have webhook"),
+            ("thiswebhook", "this webhook"),
+            ("haveautoswitch", "have autoswitch"),
+            ("theopencode", "the opencode"),
+            ("havetailscale", "have tailscale"),
+            ("thispermission", "this permission"),
+        ]:
+            res = self.det.suggest_missing_space_typo(string_to_keystrokes(typed, "us"), "us")
+            self.assertIsNotNone(res, f"Expected missing-space split for {typed!r} -> {expected!r}")
             self.assertEqual(res.to_text, expected)
 
         # Safety: productive `'s` possessives, proper names, and 6-7 char tech/name identifiers stay untouched
@@ -937,10 +960,16 @@ class TestDetector(unittest.TestCase):
             "lte's", "ti's", "eh's", "Btu's", "davi's", "itay's", "fromm's",
             "Sopmoe", "shlomi", "urivak", "kushni", "xorgcf", "libzst", "zlibng",
             "systemd", "wayland", "xserver", "kushnir", "shlomit", "cgroups", "vmlinuz",
+            "deceasing", "notwithstanding", "therewithal", "whatsoever", "heretofore",
+            "webhook", "autoswitch", "opencode",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
                 f"False positive typo fix on {safe!r}",
+            )
+            self.assertIsNone(
+                self.det.suggest_missing_space_typo(string_to_keystrokes(safe, "us"), "us"),
+                f"False positive split on {safe!r}",
             )
 
 
