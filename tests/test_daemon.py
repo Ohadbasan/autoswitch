@@ -1560,6 +1560,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("secret encyption at rest", "secret encryption at rest "),
             ("don't havewebhook permissions?", "don't have webhook permissions?"),
             ("modals ar ea ppor expeirence on mobile", "modals are a poor experience on mobile "),
+            ("i can delte thiss session?", "i can delete this session?"),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
