@@ -894,6 +894,55 @@ class TestDetector(unittest.TestCase):
                 f"False positive context fix on {w1!r} {w2!r}",
             )
 
+    def test_apos_s_contractions_6char_double_insert_and_7char_swap_omit(self) -> None:
+        """Regression + safety tests for `'s` contraction typos (`waht's` -> `what's`),
+        6-char double-insertion (`sopmoe` -> `some`), and 7-char swap+omission (`lknedin` -> `linkedin`)."""
+        for typed, expected in [
+            ("waht's", "what's"),
+            ("Waht's", "What's"),
+            ("waht's?", "what's?"),
+            ("taht's", "that's"),
+            ("thta's", "that's"),
+            ("whta's", "what's"),
+            ("tehre's", "there's"),
+            ("wehre's", "where's"),
+            ("hree's", "here's"),
+            ("hwo's", "who's"),
+            ("seh's", "she's"),
+            ("someoen's", "someone's"),
+            ("tdoay's", "today's"),
+            ("it''s", "it's"),
+            ("that''s", "that's"),
+            ("what''s", "what's"),
+            ("let''s", "let's"),
+            ("sopmoe", "some"),
+            ("thaqtr", "that"),
+            ("wiythj", "with"),
+            ("fropmn", "from"),
+            ("whsaty", "what"),
+            ("thsius", "this"),
+            ("lknedin", "linkedin"),
+            ("prbolms", "problems"),
+            ("mssaegs", "messages"),
+            ("paltfrm", "platform"),
+        ]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+            self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
+            self.assertEqual(res.to_text, expected)
+
+        # Safety: productive `'s` possessives, proper names, and 6-7 char tech/name identifiers stay untouched
+        for safe in [
+            "uri's", "hat's", "app's", "her's", "alice's", "claude's", "elad's", "uriva's",
+            "shlomi's", "kushnir's", "bob's", "dan's", "cat's", "git's", "llm's", "gpt's",
+            "lte's", "ti's", "eh's", "Btu's", "davi's", "itay's", "fromm's",
+            "Sopmoe", "shlomi", "urivak", "kushni", "xorgcf", "libzst", "zlibng",
+            "systemd", "wayland", "xserver", "kushnir", "shlomit", "cgroups", "vmlinuz",
+        ]:
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                f"False positive typo fix on {safe!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

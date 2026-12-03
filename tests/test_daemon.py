@@ -1544,8 +1544,9 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(d_ed.text, "e, e. ")
         self.assertEqual(d_ed.layout, "us")
 
-        # 7) End-to-end regressions for Reports #4–#9 ('wbeing', 'this way ou don't',
-        #    'isntantdb otkens?', 'gh topklen is arleady given', 'only olately', 'lately, weh ave more')
+        # 7) End-to-end regressions for captured reports ('wbeing', 'this way ou don't',
+        #    'isntantdb otkens?', 'gh topklen is arleady given', 'only olately', 'lately, weh ave more',
+        #    "waht's", 'make sopmoe noise', 'use my lknedin')
         for phrase, expected in [
             ("without wbeing annoying", "without being annoying "),
             ("this way ou don't have to", "this way you don't have to "),
@@ -1553,6 +1554,9 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("gh topklen is arleady given", "gh token is already given "),
             ("added this metadata only olately", "added this metadata only lately "),
             ("lately, weh ave more", "lately, we have more "),
+            ("waht's up", "what's up "),
+            ("make sopmoe noise baout alice", "make some noise about alice "),
+            ("use my lknedin", "use my linkedin "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1567,12 +1571,15 @@ class TestDaemonPassthrough(unittest.TestCase):
             self.assertEqual(d_r.text, expected)
             self.assertEqual(d_r._uinput_held, set())
 
-        # Idle-pause live correction also handles 'wbeing', 'isntantdb', 'topklen', and 'olately' without Space
+        # Idle-pause live correction also handles these without waiting for Space
         for typed, expected in [
             ("wbeing", "being"),
             ("isntantdb", "instantdb"),
             ("topklen", "token"),
             ("olately", "lately"),
+            ("waht's", "what's"),
+            ("sopmoe", "some"),
+            ("lknedin", "linkedin"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))

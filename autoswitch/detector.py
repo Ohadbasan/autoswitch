@@ -1683,6 +1683,111 @@ class LanguageDetector:
             if apos_count > 2 or (apos_count == 2 and "''" not in core):
                 return None
             if core.lower().endswith("'s"):
+                # Protect productive `'s` possessives (`uri's`, `hat's`, `app's`, `her's`, `elad's`),
+                # while still fixing:
+                # 1) accidental double apostrophe (`it''s` -> `it's`, `that''s` -> `that's`, `uri''s` -> `uri's`)
+                # 2) typos in the stem of high-frequency `'s` contractions/possessives (`waht's` -> `what's`,
+                #    `taht's` -> `that's`, `tehre's` -> `there's`, `wehre's` -> `where's`, `hree's` -> `here's`,
+                #    `someoen's` -> `someone's`, `tdoay's` -> `today's`). 0/74,585 dict+`'s` FPs.
+                is_t_s = core[0].isupper() and core[1:].islower()
+                if (
+                    (core.islower() or is_t_s)
+                    and word.lower() not in self.ignore_words
+                    and core.lower() not in self.ignore_words
+                ):
+                    low_s = core.lower()
+                    if low_s.endswith("''s") and apos_count == 2:
+                        stem_raw = core[:-3]
+                        stem_low = stem_raw.lower()
+                        if (
+                            len(stem_raw) >= 2
+                            and stem_raw.isascii()
+                            and stem_raw.isalpha()
+                            and (
+                                _single_token_zipf(stem_low + "'s", "en") >= 4.0
+                                or _single_token_zipf(stem_low, "en") >= 2.5
+                            )
+                        ):
+                            fixed_core_s = stem_raw + "'s"
+                            idx_s = word.find(core)
+                            fixed_word_s = word[:idx_s] + fixed_core_s + word[idx_s + len(core) :]
+                            fixed_keys_s = string_to_keystrokes(fixed_word_s, layout)
+                            if fixed_keys_s and fixed_word_s != word:
+                                tgt_z_s = max(
+                                    _single_token_zipf(stem_low + "'s", "en"),
+                                    _single_token_zipf(stem_low, "en"),
+                                )
+                                return TypoDecision(
+                                    layout=layout,
+                                    from_text=word,
+                                    to_text=fixed_word_s,
+                                    keys=fixed_keys_s,
+                                    kind="repeat",
+                                    reason=f"typo:repeat(z:0.0->{tgt_z_s:.1f})",
+                                    to_zipf=tgt_z_s,
+                                )
+                    elif apos_count == 1:
+                        stem_raw = core[:-2]
+                        stem_low = stem_raw.lower()
+                        if (
+                            len(stem_raw) >= 3
+                            and stem_raw.isascii()
+                            and stem_raw.isalpha()
+                            and stem_low not in self.ignore_words
+                            and _single_token_zipf(low_s, "en") == 0.0
+                        ):
+                            fixed_stem_raw: Optional[str] = None
+                            fixed_kind_s = ""
+                            fixed_reason_s = ""
+                            tgt_z_s = 0.0
+                            stem_keys = string_to_keystrokes(stem_raw, layout)
+                            if stem_keys:
+                                stem_fix = self.suggest_minor_typo(stem_keys, layout)
+                                if stem_fix is not None and stem_fix.to_text != stem_raw:
+                                    z_cand_s = _single_token_zipf(stem_fix.to_text.lower() + "'s", "en")
+                                    if z_cand_s >= 4.0:
+                                        fixed_stem_raw = stem_fix.to_text
+                                        fixed_kind_s = stem_fix.kind
+                                        fixed_reason_s = stem_fix.reason
+                                        tgt_z_s = z_cand_s
+                            if fixed_stem_raw is None and _single_token_zipf(stem_low, "en") < 2.5:
+                                lm_s = self._lms[layout]
+                                cur_lm_s = lm_s.mean_log_prob(low_s)
+                                best_swap_s: Optional[Tuple[float, float, str]] = None
+                                for i_s in range(len(stem_low) - 1):
+                                    if stem_low[i_s] != stem_low[i_s + 1]:
+                                        sw = (
+                                            stem_low[:i_s]
+                                            + stem_low[i_s + 1]
+                                            + stem_low[i_s]
+                                            + stem_low[i_s + 2 :]
+                                        )
+                                        cand_s = sw + "'s"
+                                        z_cs = _single_token_zipf(cand_s, "en")
+                                        if z_cs >= 4.5:
+                                            dlm_cs = lm_s.mean_log_prob(cand_s) - cur_lm_s
+                                            if dlm_cs >= 0.50 and (best_swap_s is None or z_cs > best_swap_s[0]):
+                                                best_swap_s = (z_cs, dlm_cs, sw)
+                                if best_swap_s is not None:
+                                    tgt_z_s, dlm_cs, sw = best_swap_s
+                                    fixed_stem_raw = (sw[0].upper() + sw[1:]) if is_t_s else sw
+                                    fixed_kind_s = "swap"
+                                    fixed_reason_s = f"typo:swap(z:0.0->{tgt_z_s:.1f}, Δlm:{dlm_cs:+.2f})"
+                            if fixed_stem_raw is not None:
+                                fixed_core_s = fixed_stem_raw + "'s"
+                                idx_s = word.find(core)
+                                fixed_word_s = word[:idx_s] + fixed_core_s + word[idx_s + len(core) :]
+                                fixed_keys_s = string_to_keystrokes(fixed_word_s, layout)
+                                if fixed_keys_s and fixed_word_s != word:
+                                    return TypoDecision(
+                                        layout=layout,
+                                        from_text=word,
+                                        to_text=fixed_word_s,
+                                        keys=fixed_keys_s,
+                                        kind=fixed_kind_s,
+                                        reason=fixed_reason_s,
+                                        to_zipf=tgt_z_s,
+                                    )
                 return None
         if word.lower() in self.ignore_words or core.lower() in self.ignore_words:
             return None
@@ -2500,6 +2605,51 @@ class LanguageDetector:
                                 picked = (best_k, best_z_k, dlm_k)
                                 kind = "edit2"
 
+        # Conservative 2-edit swap/dedup + omission fallback for 7-char OOV English words
+        # (e.g. 'lknedin' -> 'linkedin', 'prbolms' -> 'problems', 'mssaegs' -> 'messages',
+        # 'paltfrm' -> 'platform'). Requires severely un-English input (cur_lm <= -3.00),
+        # Damerau-Levenshtein == 2, attested 7+ char target (z >= 3.4, clm >= -2.60, Δlm >= +0.95),
+        # and clear margin over any runner-up. 0/73,445 dict FPs.
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and len(low) == 7
+            and cur_z == 0.0
+            and alpha
+        ):
+            long_vocab = self._long_vocab.get(layout)
+            if long_vocab:
+                if cur_lm is None:
+                    cur_lm = lm.mean_log_prob(low)
+                if cur_lm <= -3.00:
+                    cands_7so: Set[str] = set()
+                    drop_first = low[1:]
+                    for w1 in (cands_rep | cands_swap):
+                        for i in range(len(w1) + 1):
+                            pre, suf = w1[:i], w1[i:]
+                            for ch in alpha:
+                                c = pre + ch + suf
+                                if len(c) >= 7 and c in long_vocab and c != drop_first and _dl_le2(low, c) == 2:
+                                    cands_7so.add(c)
+                    cands_7so.discard(low)
+                    if cands_7so:
+                        scored_7so: List[Tuple[float, float, float, str]] = []
+                        for c in cands_7so:
+                            z = _single_token_zipf(c, lang)
+                            if z < 3.4:
+                                continue
+                            clm = lm.mean_log_prob(c)
+                            dlm = clm - cur_lm
+                            if clm >= -2.60 and dlm >= 0.95:
+                                scored_7so.append((clm + self.zipf_weight * z, z, dlm, c))
+                        if scored_7so:
+                            scored_7so.sort(reverse=True)
+                            if len(scored_7so) == 1 or (scored_7so[0][0] - scored_7so[1][0]) >= 0.45:
+                                _, best_z_7so, dlm_7so, best_7so = scored_7so[0]
+                                picked = (best_7so, best_z_7so, dlm_7so)
+                                kind = "edit2"
+
         # Double non-consecutive adjacent-key fat-finger insertion on 7+ char OOV English words
         # (e.g. 'topklen' -> 'token' from simultaneous 'o'+'p' and 'k'+'l', 'swiotcgh' -> 'switch',
         # 'prtoblerm' -> 'problem', 'comnpuiter' -> 'computer'). Requires two separate (non-adjacent)
@@ -2548,6 +2698,56 @@ class LanguageDetector:
                         min_dlm=0.55,
                         allow_compound=False,
                         min_best_lm=-2.30,
+                    )
+                    if picked is not None:
+                        kind = "edit2"
+
+        # Double extra-key insertion on 6-char OOV English words into an ultra-high-frequency
+        # 4-char word (e.g. 'sopmoe' -> 'some' from fat-finger 'o'+'p' plus bounced 'o',
+        # 'thaqtr' -> 'that', 'wiythj' -> 'with', 'fropmn' -> 'from', 'thsius' -> 'this').
+        # Requires no 1-char deletion neighbor (z >= 4.0), at least one adjacent-key fat-finger
+        # paired with either a second adjacent fat-finger or a repeated letter already in the
+        # target, severely un-English input (cur_lm <= -3.05), ultra-high-freq target (z >= 6.0),
+        # and huge LM gain (Δlm >= +1.35). 0/73,445 dict FPs.
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and len(low) == 6
+            and cur_z == 0.0
+            and key_pos
+            and not any(
+                _single_token_zipf(low[:i] + low[i + 1 :], "en") >= 4.0
+                for i in range(6)
+            )
+        ):
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -3.05:
+                cands_ins2_6: Set[str] = set()
+                for i in range(1, 6):
+                    adj_i = _keys_adjacent(low[i], low[i - 1], key_pos) or (
+                        i + 1 < 6 and _keys_adjacent(low[i], low[i + 1], key_pos)
+                    )
+                    for j in range(i + 1, 6):
+                        if j == 5 and low[j] == "s":
+                            continue
+                        adj_j = _keys_adjacent(low[j], low[j - 1], key_pos) or (
+                            j + 1 < 6 and _keys_adjacent(low[j], low[j + 1], key_pos)
+                        )
+                        c = low[:i] + low[i + 1 : j] + low[j + 1 :]
+                        if (adj_i and (adj_j or low[j] in c)) or (adj_j and (adj_i or low[i] in c)):
+                            cands_ins2_6.add(c)
+                if cands_ins2_6:
+                    picked = _pick(
+                        cands_ins2_6,
+                        min_z=6.0,
+                        min_gap=1.3,
+                        min_z_over_cur=3.0,
+                        min_dlm=1.35,
+                        allow_compound=False,
+                        min_best_lm=-1.95,
                     )
                     if picked is not None:
                         kind = "edit2"
