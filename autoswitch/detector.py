@@ -1908,6 +1908,30 @@ class LanguageDetector:
         )
         if picked is not None:
             kind = "repeat" if picked[0] in cands_rep else "swap"
+        elif (
+            layout == "us"
+            and cur_z == 0.0
+            and not has_apos
+            and len(low) == 5
+            and cands_swap
+        ):
+            # OOV 5-letter English adjacent-swap typos whose target is a solid medium-frequency
+            # word (3.6 <= z < 4.7, e.g. 'toekn' -> 'token', 'inptu' -> 'input', 'pathc' -> 'patch',
+            # 'fethc' -> 'fetch', 'stakc' -> 'stack', 'queyr' -> 'query', 'cahec' -> 'cache'):
+            # require un-English input (cur_lm <= -3.00) and a strong LM jump (>= +0.85) so
+            # phonotactically smooth OOV names/transliterations ('ginat', 'valev') stay untouched.
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -3.00:
+                picked = _pick(
+                    cands_swap,
+                    min_z=3.6,
+                    min_gap=1.0,
+                    min_z_over_cur=2.6,
+                    min_dlm=0.85,
+                )
+                if picked is not None:
+                    kind = "swap"
         elif us_attested_short and cands_rep:
             # High-confidence English double-tap typos like 'hellp' -> 'help' (z:1.5->5.8,
             # Δz=+4.2, Δlm=+0.90) while protecting real words/names ('fromm', 'somme', 'homme').
