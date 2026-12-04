@@ -1005,6 +1005,19 @@ class TestDetector(unittest.TestCase):
             ("higlihgtes", "highlights"),
             ("higlhigtes", "highlights"),
             ("enterpuenrer", "entrepreneur"),
+            ("basicall", "basically"),
+            ("specificall", "specifically"),
+            ("automaticall", "automatically"),
+            ("m,ake", "make"),
+            ("k,now", "know"),
+            ("wor,k", "work"),
+            ("fro,m", "from"),
+            ("neverinnd", "nevermind"),
+            ("mesage", "message"),
+            ("especialy", "especially"),
+            ("conveiton", "convention"),
+            ("ehre", "here"),
+            ("donw", "down"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1023,13 +1036,23 @@ class TestDetector(unittest.TestCase):
             ("toy", "ou", "to you"),
             ("ih", "ave", "i have"),
             ("wa", "snot", "was not"),
+            ("t", "he", "the"),
+            ("th", "e", "the"),
+            ("t", "his", "this"),
+            ("w", "ith", "with"),
+            ("hav", "e", "have"),
+            ("fro", "m", "from"),
         ]:
             res_ss = self.det.suggest_space_shift_typo(
                 string_to_keystrokes(w1, "us"), string_to_keystrokes(w2, "us"), "us"
             )
             self.assertIsNotNone(res_ss, f"Expected space-shift fix for {w1!r} {w2!r}")
             self.assertEqual(res_ss.to_text, expected)
-        for w1, w2 in [("AR", "EA"), ("park", "ave"), ("inn", "ot"), ("ally", "ou")]:
+        for w1, w2 in [
+            ("AR", "EA"), ("park", "ave"), ("inn", "ot"), ("ally", "ou"),
+            ("f", "or"), ("h", "is"), ("h", "as"), ("w", "as"), ("c", "an"),
+            ("on", "e"), ("no", "t"), ("you", "r"), ("a", "bout"), ("x", "or"), ("T", "he"),
+        ]:
             self.assertIsNone(
                 self.det.suggest_space_shift_typo(
                     string_to_keystrokes(w1, "us"), string_to_keystrokes(w2, "us"), "us"
@@ -1049,6 +1072,10 @@ class TestDetector(unittest.TestCase):
             ("havea", "have a"),
             ("makea", "make a"),
             ("froma", "from a"),
+            ("ascene", "a scene"),
+            ("abook", "a book"),
+            ("afeature", "a feature"),
+            ("aproblem", "a problem"),
         ]:
             res = self.det.suggest_missing_space_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected missing-space split for {typed!r} -> {expected!r}")
@@ -1072,6 +1099,8 @@ class TestDetector(unittest.TestCase):
             "Seea", "oura", "alice@gmail.com", "user@example.com", "kreaken",
             "factotums", "highlanders", "higlihgte", "replensiihes",
             "misdealing", "conservation", "conversation",
+            "so,me", "co,me", "we,ll", "a,ll", "al,so", "key,val", "x,y", "1,000",
+            "Ascene", "async", "await", "coffined", "porpoised", "enconmis", "enconmiscs",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1106,6 +1135,44 @@ class TestDetector(unittest.TestCase):
                 string_to_keystrokes("חלון", "il"), string_to_keystrokes("ראוה", "il"), "il"
             )
         )
+
+        # Context typo 'si this' -> 'is this' while keeping 'SI units', 'si units', 'us this' untouched
+        res_si = self.det.suggest_context_typo(
+            string_to_keystrokes("si", "us"), string_to_keystrokes("this", "us"), "us"
+        )
+        self.assertIsNotNone(res_si)
+        self.assertEqual(res_si[0].to_text, "is this")
+        self.assertTrue(res_si[1])
+        for w1_safe, w2_safe in [("SI", "this"), ("si", "units"), ("si", "es"), ("us", "this")]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_safe, "us"), string_to_keystrokes(w2_safe, "us"), "us"
+                ),
+                f"False positive context fix on {w1_safe!r} {w2_safe!r}",
+            )
+
+        # Enter-graze trailing apostrophe ('using'<Enter> -> 'using') while keeping quotes & possessives safe
+        res_eg = self.det.suggest_minor_typo(
+            string_to_keystrokes("using'", "us"), "us", open_single_quote=False, enter_graze_apos=True
+        )
+        self.assertIsNotNone(res_eg)
+        self.assertEqual(res_eg.to_text, "using")
+        self.assertIsNone(
+            self.det.suggest_minor_typo(
+                string_to_keystrokes("using'", "us"), "us", open_single_quote=True, enter_graze_apos=True
+            )
+        )
+        self.assertIsNone(
+            self.det.suggest_minor_typo(
+                string_to_keystrokes("using'", "us"), "us", open_single_quote=False, enter_graze_apos=False
+            )
+        )
+        for safe_eg in ("users'", "doin'", "'using'"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(safe_eg, "us"), "us", open_single_quote=False, enter_graze_apos=True
+                )
+            )
 
         # Elongated / expressively stretched wrong-layout words ('xcccv' -> 'סבבבה', 'טקדדדד' -> 'yessss')
         for cur_lay, tgt_lay, typed_word, expected_word in [

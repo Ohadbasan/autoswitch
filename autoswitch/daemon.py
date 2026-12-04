@@ -184,6 +184,7 @@ class AutoSwitchDaemon:
         self._poison_saw_char = False
         self._last_bs_time = 0.0
         self._last_key_time = 0.0
+        self._last_printable_ts = 0.0
         self._just_selected_all = False
 
         # Customizable keyboard toggle & issue-capture hotkey state
@@ -1340,6 +1341,7 @@ class AutoSwitchDaemon:
         self,
         trigger: KeyStroke,
         pending_batch: Optional[Deque[RawKeyEvent]] = None,
+        trigger_ts: Optional[float] = None,
     ) -> None:
         keys = list(self._word_buf)
         poisoned = self._buf_poisoned
@@ -1352,6 +1354,14 @@ class AutoSwitchDaemon:
         self._poison_saw_char = False
         self._just_selected_all = False
         is_enter = is_enter_key(trigger.code)
+        enter_graze_apos = (
+            is_enter
+            and bool(keys)
+            and keys[-1] == KeyStroke(KEY_APOSTROPHE, False)
+            and trigger_ts is not None
+            and self._last_printable_ts > 0.0
+            and 0.0 <= (trigger_ts - self._last_printable_ts) <= 0.15
+        )
 
         if poisoned or not keys:
             now = time.monotonic()
@@ -1597,6 +1607,7 @@ class AutoSwitchDaemon:
                         current_layout,
                         trigger_shift=trigger.shift,
                         open_single_quote=was_open_single_quote,
+                        enter_graze_apos=enter_graze_apos,
                     )
                 )
                 if typo is None:
@@ -2326,7 +2337,11 @@ class AutoSwitchDaemon:
         )
         if is_trigger:
             if val == 1:
-                self._on_word_boundary(KeyStroke(code, shift), pending_batch=pending_batch)
+                self._on_word_boundary(
+                    KeyStroke(code, shift),
+                    pending_batch=pending_batch,
+                    trigger_ts=ev.timestamp,
+                )
             else:
                 self._forward(code, val)
                 self._clear_buffer(clear_history=True)
@@ -2434,6 +2449,8 @@ class AutoSwitchDaemon:
                         return
 
             ks = KeyStroke(code, shift)
+            if val == 1:
+                self._last_printable_ts = ev.timestamp
             if val == 1 and self._extra_space_at > 0.0:
                 extra_at = self._extra_space_at
                 self._reset_space_tracking()

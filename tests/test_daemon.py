@@ -1584,6 +1584,14 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("says withdrawas are paused", "says withdrawals are paused "),
             ("plz donj't update me per pr, just higlihgtes", "plz don't update me per pr, just highlights "),
             ("i'm an enterpuenrer", "i'm an entrepreneur "),
+            ("i am basicall done", "i am basically done "),
+            ("not showing me t he whole", "not showing me the whole "),
+            ("switch the face for ascene", "switch the face for a scene "),
+            ("m,ake pricing", "make pricing "),
+            ("platform neverinnd", "platform nevermind "),
+            ("give a constant mesage", "give a constant message "),
+            ("si this relevant", "is this relevant "),
+            ("ehre with this conveiton", "here with this convention "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1646,6 +1654,21 @@ class TestDaemonPassthrough(unittest.TestCase):
         )
         self.assertEqual(d_el.text, "אה סבבבה ")
         self.assertEqual(d_el.layout, "il")
+
+        # Enter-graze trailing apostrophe ('using'<Enter> within 150ms -> 'using\n'),
+        # while a single-quoted span ("'using'<Enter>") stays untouched.
+        d_eg, dm_eg = self._make_daemon("us")
+        evs_eg = _tap_keystrokes(d_eg, string_to_keystrokes("using'", "us"), trailing_space=False)
+        evs_eg += [d_eg.physical_event(KEY_ENTER, 1), d_eg.physical_event(KEY_ENTER, 0)]
+        dm_eg.process_events(evs_eg)
+        self.assertEqual(d_eg.text, "using\n")
+
+        d_egq, dm_egq = self._make_daemon("us")
+        evs_egq = _tap_keystrokes(d_egq, string_to_keystrokes("'hello", "us"), trailing_space=True)
+        evs_egq += _tap_keystrokes(d_egq, string_to_keystrokes("using'", "us"), trailing_space=False)
+        evs_egq += [d_egq.physical_event(KEY_ENTER, 1), d_egq.physical_event(KEY_ENTER, 0)]
+        dm_egq.process_events(evs_egq)
+        self.assertEqual(d_egq.text, "'hello using'\n")
 
         # Poisoned buffer after Backspace must NEVER unpoison mid-word (Report #18 regression:
         # typing 'hjere' starting <0.45s after BS must stay poisoned through the whole word
