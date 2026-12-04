@@ -162,6 +162,7 @@ class TestDetector(unittest.TestCase):
             ("ש", "il", "us"),     # a
             ("דם", "il", "us"),    # so
             ("אם", "il", "us"),    # to
+            ("חדוא", "il", "us"),  # jsut -> just (wrong-layout + 1-edit swap typo)
         ]
         for word, frm, to in should_back:
             keys = string_to_keystrokes(word, frm)
@@ -169,15 +170,22 @@ class TestDetector(unittest.TestCase):
                 self.det.should_back_correct(keys, frm, to),
                 f"Expected back-correction for {word!r} ({frm}->{to})",
             )
+        bc_just = self.det.back_correct_keys(string_to_keystrokes("חדוא", "il"), "il", "us")
+        self.assertIsNotNone(bc_just)
+        self.assertEqual(render_keystrokes(bc_just, "us"), "just")
 
         # Genuine mid-sentence bilingual words MUST NOT be back-corrected
         should_not_back = [
             ("על", "il", "us"),       # before 'github' in 'אני עובד על github'
             ("בבית", "il", "us"),     # Hebrew word before English word
             ("שלום", "il", "us"),
+            ("כמו", "il", "us"),      # maps to 'fnu' (typo of 'fun'), must stay Hebrew!
+            ("חודר", "il", "us"),     # maps to 'jusr' (typo of 'just'), must stay Hebrew!
             ("github", "us", "il"),   # English word before Hebrew word
             ("love", "us", "il"),
             ("hello", "us", "il"),
+            ("play", "us", "il"),
+            ("too", "us", "il"),
         ]
         for word, frm, to in should_not_back:
             keys = string_to_keystrokes(word, frm)

@@ -347,11 +347,14 @@ class AutoSwitchDaemon:
         keys: List[KeyStroke],
         trigger: KeyStroke,
         target_layout: str,
+        delete_count: Optional[int] = None,
+        restore_keys: Optional[List[KeyStroke]] = None,
     ) -> bool:
         """Pass-through mode replacement: because physical keyboards are grabbed and
         `trigger` (Space / Enter / ! / ?) has NOT been forwarded to uinput yet, the
-        focused app has EXACTLY `len(keys)` characters on screen and ZERO physical keys
-        can interleave while we delete, switch layout, replay, and then forward `trigger`."""
+        focused app has EXACTLY `delete_count` (default `len(keys)`) characters on screen
+        and ZERO physical keys can interleave while we delete, switch layout, replay,
+        and then forward `trigger`."""
         if self.vkbd is None:
             return False
 
@@ -364,7 +367,7 @@ class AutoSwitchDaemon:
         if settle_s > 0:
             time.sleep(settle_s)
 
-        self.vkbd.send_backspaces(len(keys))
+        self.vkbd.send_backspaces(len(keys) if delete_count is None else delete_count)
         switched = self.layout_mgr.switch_to(
             target_layout,
             self.vkbd.send_switch_layout,
@@ -378,7 +381,7 @@ class AutoSwitchDaemon:
                 self.config.switch_timeout_ms,
             )
 
-        self.vkbd.replay_keystrokes(keys)
+        self.vkbd.replay_keystrokes(keys if (switched or restore_keys is None) else restore_keys)
 
         # Restore Shift/Ctrl/Alt if held for the trigger (e.g. '!', '?', Shift/Alt/Ctrl+Enter)
         for mc in held_mods:
@@ -523,8 +526,8 @@ class AutoSwitchDaemon:
         from_layout: str,
         to_layout: str,
         now: float,
-    ) -> List[CompletedWord]:
-        prefix_words: List[CompletedWord] = []
+    ) -> List[Tuple[CompletedWord, List[KeyStroke]]]:
+        prefix_words: List[Tuple[CompletedWord, List[KeyStroke]]] = []
         ref_time = now
         total_chars = 0
         for prev_word in reversed(prior_chain):
@@ -536,13 +539,19 @@ class AutoSwitchDaemon:
                 and prev_word.trigger.code == KEY_SPACE
                 and (ref_time - prev_word.timestamp) <= 6.0
                 and (total_chars + word_chars) <= 45
-                and self.detector.should_back_correct(prev_word.keys, from_layout, to_layout)
             ):
-                prefix_words.append(prev_word)
-                total_chars += word_chars
-                ref_time = prev_word.timestamp
-            else:
-                break
+                bc_keys = self.detector.back_correct_keys(
+                    prev_word.keys,
+                    from_layout,
+                    to_layout,
+                    allow_typo=self.config.minor_typo_correction,
+                )
+                if bc_keys is not None:
+                    prefix_words.append((prev_word, bc_keys))
+                    total_chars += word_chars
+                    ref_time = prev_word.timestamp
+                    continue
+            break
         prefix_words.reverse()
         return prefix_words
 
@@ -577,14 +586,14 @@ class AutoSwitchDaemon:
         delete_count = len(self._word_buf)
         from_parts: List[str] = []
         to_parts: List[str] = []
-        for pw in prefix_words:
-            replay_keys.extend(pw.keys)
+        for pw, bc_keys in prefix_words:
+            replay_keys.extend(bc_keys)
             delete_count += len(pw.keys)
             if pw.trigger is not None:
                 replay_keys.append(pw.trigger)
                 delete_count += 1
             from_parts.append(pw.text)
-            to_parts.append(render_keystrokes(pw.keys, decision.to_layout))
+            to_parts.append(render_keystrokes(bc_keys, decision.to_layout))
 
         replay_keys.extend(candidate_keys)
         from_parts.append(decision.from_text)
@@ -619,7 +628,7 @@ class AutoSwitchDaemon:
             extra={
                 "ok": ok,
                 "delete_count": delete_count,
-                "prefix_words": [pw.text for pw in prefix_words],
+                "prefix_words": [pw.text for pw, _ in prefix_words],
                 "to_zipf": decision.to_zipf,
                 "margin": decision.margin,
             },
@@ -708,14 +717,14 @@ class AutoSwitchDaemon:
                 delete_count = len(keys)
                 from_parts: List[str] = []
                 to_parts: List[str] = []
-                for pw in prefix_words:
-                    replay_keys.extend(pw.keys)
+                for pw, bc_keys in prefix_words:
+                    replay_keys.extend(bc_keys)
                     delete_count += len(pw.keys)
                     if pw.trigger is not None:
                         replay_keys.append(pw.trigger)
                         delete_count += 1
                     from_parts.append(pw.text)
-                    to_parts.append(render_keystrokes(pw.keys, decision.to_layout))
+                    to_parts.append(render_keystrokes(bc_keys, decision.to_layout))
 
                 replay_keys.extend(keys)
                 from_parts.append(decision.from_text)
@@ -749,7 +758,7 @@ class AutoSwitchDaemon:
                     extra={
                         "ok": ok,
                         "delete_count": delete_count,
-                        "prefix_words": [pw.text for pw in prefix_words],
+                        "prefix_words": [pw.text for pw, _ in prefix_words],
                         "to_zipf": decision.to_zipf,
                         "margin": decision.margin,
                     },
@@ -1092,6 +1101,8 @@ class AutoSwitchDaemon:
         trigger: Optional[KeyStroke],
         target_layout: str,
         pending_batch: Optional[Deque[RawKeyEvent]] = None,
+        delete_count: Optional[int] = None,
+        restore_keys: Optional[List[KeyStroke]] = None,
     ) -> Tuple[bool, List[KeyStroke]]:
         if self.vkbd is None:
             return False, []
@@ -1122,7 +1133,11 @@ class AutoSwitchDaemon:
                 for ev in pre_grab:
                     self._consume_rollover_event(ev, rollover_keys)
 
-            total_chars = len(keys) + (1 if trigger is not None else 0) + len(rollover_keys)
+            total_chars = (
+                (len(keys) if delete_count is None else delete_count)
+                + (1 if trigger is not None else 0)
+                + len(rollover_keys)
+            )
             self.vkbd.send_backspaces(total_chars)
             _pump_grabbed()
 
@@ -1141,7 +1156,7 @@ class AutoSwitchDaemon:
                 )
 
             _pump_grabbed()
-            replay = list(keys)
+            replay = list(keys if (switched or restore_keys is None) else restore_keys)
             if trigger is not None:
                 replay.append(trigger)
             replay.extend(rollover_keys)
@@ -1756,13 +1771,15 @@ class AutoSwitchDaemon:
         self._pending_typo_undo = None
 
         # Walk backward across up to 5 uninterrupted Space-separated prefix words (<= 45 chars)
-        prefix_words: List[CompletedWord] = list(seq_prefix_words)
+        prefix_words: List[Tuple[CompletedWord, List[KeyStroke]]] = [
+            (pw, list(pw.keys)) for pw in seq_prefix_words
+        ]
         remaining_prior = (
             prior_chain[: len(prior_chain) - len(seq_prefix_words)]
             if seq_prefix_words
             else prior_chain
         )
-        extra_prefixes: List[CompletedWord] = []
+        extra_prefixes: List[Tuple[CompletedWord, List[KeyStroke]]] = []
         ref_time = seq_prefix_words[0].timestamp if seq_prefix_words else now
         total_prefix_chars = sum(len(pw.keys) + 1 for pw in seq_prefix_words)
         for prev_word in reversed(remaining_prior):
@@ -1774,28 +1791,39 @@ class AutoSwitchDaemon:
                 and prev_word.trigger.code == KEY_SPACE
                 and (ref_time - prev_word.timestamp) <= 6.0
                 and (total_prefix_chars + word_chars) <= 45
-                and self.detector.should_back_correct(
-                    prev_word.keys, decision.from_layout, decision.to_layout
-                )
             ):
-                extra_prefixes.append(prev_word)
-                total_prefix_chars += word_chars
-                ref_time = prev_word.timestamp
-            else:
-                break
+                bc_keys = self.detector.back_correct_keys(
+                    prev_word.keys,
+                    decision.from_layout,
+                    decision.to_layout,
+                    allow_typo=self.config.minor_typo_correction,
+                )
+                if bc_keys is not None:
+                    extra_prefixes.append((prev_word, bc_keys))
+                    total_prefix_chars += word_chars
+                    ref_time = prev_word.timestamp
+                    continue
+            break
         extra_prefixes.reverse()
         prefix_words = extra_prefixes + prefix_words
 
         replace_keys: List[KeyStroke] = []
+        restore_keys: List[KeyStroke] = []
+        delete_count = len(keys)
         from_parts: List[str] = []
         to_parts: List[str] = []
-        for pw in prefix_words:
-            replace_keys.extend(pw.keys)
+        for pw, bc_keys in prefix_words:
+            replace_keys.extend(bc_keys)
+            restore_keys.extend(pw.keys)
+            delete_count += len(pw.keys)
             if pw.trigger is not None:
                 replace_keys.append(pw.trigger)
+                restore_keys.append(pw.trigger)
+                delete_count += 1
             from_parts.append(pw.text)
-            to_parts.append(render_keystrokes(pw.keys, decision.to_layout))
+            to_parts.append(render_keystrokes(bc_keys, decision.to_layout))
         replace_keys.extend(keys)
+        restore_keys.extend(keys)
         if seq_prefix_words:
             from_parts.append(rendered)
             to_parts.append(render_keystrokes(keys, decision.to_layout))
@@ -1817,11 +1845,22 @@ class AutoSwitchDaemon:
         )
 
         if self._passthrough:
-            ok = self._perform_replace_passthrough(replace_keys, trigger, decision.to_layout)
+            ok = self._perform_replace_passthrough(
+                replace_keys,
+                trigger,
+                decision.to_layout,
+                delete_count=delete_count,
+                restore_keys=restore_keys,
+            )
             trailing_keys: List[KeyStroke] = []
         else:
             ok, trailing_keys = self._perform_replace_passive(
-                replace_keys, trigger, decision.to_layout, pending_batch=pending_batch
+                replace_keys,
+                trigger,
+                decision.to_layout,
+                pending_batch=pending_batch,
+                delete_count=delete_count,
+                restore_keys=restore_keys,
             )
 
         if trailing_keys:
@@ -1843,7 +1882,7 @@ class AutoSwitchDaemon:
             trigger=trigger,
             extra={
                 "ok": ok,
-                "prefix_words": [pw.text for pw in prefix_words],
+                "prefix_words": [pw.text for pw, _ in prefix_words],
                 "seq_prefix_words": [pw.text for pw in seq_prefix_words],
                 "to_zipf": decision.to_zipf,
                 "margin": decision.margin,

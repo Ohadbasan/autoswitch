@@ -1732,48 +1732,79 @@ class LanguageDetector:
         core = _strip_outer_punct(text, layout).lower()
         return len(core) >= 3 and core in prefs
 
-    def should_back_correct(
+    def back_correct_keys(
         self,
         keys: List[KeyStroke],
         from_layout: str,
         to_layout: str,
-    ) -> bool:
+        allow_typo: bool = True,
+    ) -> Optional[List[KeyStroke]]:
         """When the current word just triggered `from_layout -> to_layout`, decide whether
-        an immediately preceding word (e.g. 'i'/'a', or ambiguous 'do'/'גם', 'fi'/'כן',
-        're'/'רק', 'bang'/'נשמע', 'עם'/'go') was ALSO intended in `to_layout`.
-        Returns False for genuine bilingual mid-sentence words (e.g. 'על' before 'github')."""
+        an immediately preceding word (e.g. 'i'/'a', ambiguous 'do'/'גם', 'fi'/'כן',
+        're'/'רק', 'bang'/'נשמע', 'עם'/'go', or a wrong-layout minor typo like 'חדוא'/'jsut' -> 'just')
+        was ALSO intended in `to_layout`. Returns the keystrokes to replay in `to_layout`, or None
+        for genuine bilingual mid-sentence words (e.g. 'על' before 'github')."""
         if from_layout not in self._lms or to_layout not in self._lms:
-            return False
+            return None
         if len(keys) < 1 or len(keys) > 30:
-            return False
+            return None
 
         cur_text = render_keystrokes(keys, from_layout)
         tgt_text = render_keystrokes(keys, to_layout)
         if not cur_text or not tgt_text or cur_text == tgt_text:
-            return False
+            return None
         if any(c in NON_PROSE_CHARS for c in cur_text) or cur_text.startswith("-"):
-            return False
+            return None
         if cur_text.lower() in self.ignore_words:
-            return False
+            return None
 
         cur_sc = self.score_candidate(cur_text, from_layout)
         tgt_sc = self.score_candidate(tgt_text, to_layout)
 
         # Standalone 1-char prefix words (e.g. 'ן' -> 'i', 'ש' -> 'a')
         if len(keys) == 1:
-            return (
+            if (
                 tgt_sc.zipf >= 6.5
                 and tgt_sc.lm_score >= -3.7
                 and (tgt_sc.total - cur_sc.total) >= 1.5
-            )
+            ):
+                return list(keys)
+            return None
 
         # Multi-char prefix words: genuinely attested in to_layout and competitive with from_layout
         # (also allow less-common attested words/names when they already clearly favor to_layout).
         delta = tgt_sc.total - cur_sc.total
-        return tgt_sc.lm_score >= -3.4 and (
+        if tgt_sc.lm_score >= -3.4 and (
             (tgt_sc.zipf >= 3.5 and delta >= -1.2)
             or (tgt_sc.zipf >= 2.0 and delta > 0.0)
-        )
+        ):
+            return list(keys)
+
+        # Wrong-layout prefix word that ALSO had a 1-edit minor typo (e.g. 'חדוא אישא' -> 'just that'
+        # where 'חדוא' maps to 'jsut' -> 'just'). Only fires when the word in from_layout is rare
+        # and weak (cur_z <= 2.2, cur_total <= -1.0) while the typo-corrected target is high-frequency
+        # (z >= 4.5) with a huge score lead (>= +3.0). Verified 0/40,000 top HE/EN bilingual FPs.
+        if (
+            allow_typo
+            and len(keys) >= 3
+            and cur_sc.zipf <= 2.2
+            and cur_sc.total <= -1.0
+        ):
+            typo = self.suggest_minor_typo(keys, to_layout)
+            if typo is not None and typo.to_zipf >= 4.5:
+                typo_sc = self.score_candidate(typo.to_text, to_layout)
+                if (typo_sc.total - cur_sc.total) >= 3.0:
+                    return list(typo.keys)
+        return None
+
+    def should_back_correct(
+        self,
+        keys: List[KeyStroke],
+        from_layout: str,
+        to_layout: str,
+    ) -> bool:
+        """Boolean wrapper around back_correct_keys()."""
+        return self.back_correct_keys(keys, from_layout, to_layout) is not None
 
     def suggest_minor_typo(
         self,

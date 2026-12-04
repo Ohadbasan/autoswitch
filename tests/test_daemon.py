@@ -1717,6 +1717,24 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(d_bm.text, "ואין צורך באמת\nבאמת לא במאת האחוזים ")
         self.assertEqual(d_bm.layout, "il")
 
+        # Wrong-layout + minor-typo prefix back-correction: 'חדוא אישא ' ('jsut that ') -> 'just that ',
+        # while standalone 'חדוא ' (calculus) stays Hebrew and 'כמו אישא ' stays 'כמו that '.
+        d_jt, dm_jt = self._make_daemon("il")
+        dm_jt.process_events(
+            _tap_keystrokes(d_jt, string_to_keystrokes("jsut", "us"), trailing_space=True)
+            + _tap_keystrokes(d_jt, string_to_keystrokes("that", "us"), trailing_space=True)
+        )
+        self.assertEqual(d_jt.text, "just that ")
+        self.assertEqual(d_jt.layout, "us")
+
+        d_hd, dm_hd = self._make_daemon("il")
+        dm_hd.process_events(
+            _tap_keystrokes(d_hd, string_to_keystrokes("כמו", "il"), trailing_space=True)
+            + _tap_keystrokes(d_hd, string_to_keystrokes("that", "us"), trailing_space=True)
+        )
+        self.assertEqual(d_hd.text, "כמו that ")
+        self.assertEqual(d_hd.layout, "us")
+
         # Elongated wrong-layout word with back-correction: 'tv xcccv ' -> 'אה סבבבה '
         d_el, dm_el = self._make_daemon("us")
         dm_el.process_events(
