@@ -1699,9 +1699,9 @@ class TestDaemonPassthrough(unittest.TestCase):
         # 'ואין צוךר במאת<Enter>' -> 'ואין צורך באמת\n', 'במאת לא ' -> 'באמת לא ',
         # while 'במאת האחוזים ' stays untouched.
         d_he, dm_he = self._make_daemon("il")
-        for w in ["זה", "גם", "מתקןם", "אני", "ראוה", "שהמצב", "שאת", "תכעסבי", "זיוןני", "מוח"]:
+        for w in ["זה", "גם", "מתקןם", "אני", "ראוה", "שהמצב", "שאת", "תכעסבי", "זיוןני", "מוח", "בהלחה"]:
             dm_he.process_events(_tap_keystrokes(d_he, string_to_keystrokes(w, "il"), trailing_space=True))
-        self.assertEqual(d_he.text, "זה גם מתקן אני רואה שהמצב שאת תכעסי זיוני מוח ")
+        self.assertEqual(d_he.text, "זה גם מתקן אני רואה שהמצב שאת תכעסי זיוני מוח בהצלחה ")
         self.assertEqual(d_he.layout, "il")
 
         d_bm, dm_bm = self._make_daemon("il")

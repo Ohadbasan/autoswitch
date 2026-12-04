@@ -1171,10 +1171,19 @@ class TestDetector(unittest.TestCase):
             ("איןם", "אין"),
             ("כןם", "כן"),
             ("זיוןני", "זיוני"),
+            ("בהלחה", "בהצלחה"),
+            ("לפמים", "לפעמים"),
+            ("שאנחו", "שאנחנו"),
+            ("שבוות", "שבועות"),
         ]:
             res_he = self.det.suggest_minor_typo(string_to_keystrokes(typed_he, "il"), "il")
             self.assertIsNotNone(res_he, f"Expected Hebrew typo fix for {typed_he!r} -> {expected_he!r}")
             self.assertEqual(res_he.to_text, expected_he)
+        for safe_he_omit in ("אומים", "המלחה", "פילות", "להאין", "להכיס"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_he_omit, "il"), "il"),
+                f"False positive Hebrew typo fix on {safe_he_omit!r}",
+            )
 
         # Hebrew lookbehind context disambiguation ('אני ראוה' -> 'אני רואה'; keeps 'חלון ראוה')
         res_ctx_he = self.det.suggest_context_typo(
