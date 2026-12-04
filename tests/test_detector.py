@@ -1018,6 +1018,12 @@ class TestDetector(unittest.TestCase):
             ("conveiton", "convention"),
             ("ehre", "here"),
             ("donw", "down"),
+            ("jnot", "not"),
+            ("dfor", "for"),
+            ("uyou", "you"),
+            ("sacn", "scan"),
+            ("csah", "cash"),
+            ("taem", "team"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1101,6 +1107,7 @@ class TestDetector(unittest.TestCase):
             "misdealing", "conservation", "conversation",
             "so,me", "co,me", "we,ll", "a,ll", "al,so", "key,val", "x,y", "1,000",
             "Ascene", "async", "await", "coffined", "porpoised", "enconmis", "enconmiscs",
+            "cadr", "copr", "imke", "enck", "lnk", "Jnot",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1181,6 +1188,7 @@ class TestDetector(unittest.TestCase):
             ("us", "il", "yuccc", "טובבב"),
             ("us", "il", "akuooo", "שלוםםם"),
             ("us", "il", "hhtkkv", "ייאללה"),
+            ("us", "il", "qabhv", "/שניה"),
             ("il", "us", "טקדדדד", "yessss"),
             ("il", "us", "יקךךםםם", "hellooo"),
             ("il", "us", "פךקשששדק", "pleaaase"),
@@ -1189,7 +1197,7 @@ class TestDetector(unittest.TestCase):
             self.assertIsNotNone(dec_el, f"Expected elongated switch for {typed_word!r} -> {expected_word!r}")
             self.assertEqual(dec_el.to_layout, tgt_lay)
             self.assertEqual(dec_el.to_text, expected_word)
-        for safe_el in ["yessss", "noooo", "hellooo", "xxx", "zzz", "errcode", "llvmlib", "ccache", "soooo"]:
+        for safe_el in ["yessss", "noooo", "hellooo", "xxx", "zzz", "errcode", "llvmlib", "ccache", "soooo", "qptr", "qwen", "qwik", "qemu"]:
             self.assertIsNone(
                 self.det.detect(string_to_keystrokes(safe_el, "us"), "us", ["us", "il"]),
                 f"False positive elongated switch on {safe_el!r}",

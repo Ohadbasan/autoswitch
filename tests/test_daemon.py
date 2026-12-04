@@ -1592,6 +1592,8 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("give a constant mesage", "give a constant message "),
             ("si this relevant", "is this relevant "),
             ("ehre with this conveiton", "here with this convention "),
+            ("head ci is jnot green", "head ci is not green "),
+            ("qr code to sacn", "qr code to scan "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1624,6 +1626,8 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("higlihgtes", "highlights"),
             ("enterpuenrer", "entrepreneur"),
+            ("jnot", "not"),
+            ("sacn", "scan"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))

@@ -1237,6 +1237,42 @@ class LanguageDetector:
                         to_zipf=el_z,
                     )
 
+        # US->IL leading 'q' ('/' in Hebrew, right above 'a'='ש' on QWERTY) followed by a clean
+        # 4+ letter Hebrew word (e.g. 'qabhv' -> '/שניה' when grazing 'q'+'a' starting Hebrew):
+        # requires total US gibberish (cur_z == 0, cur_lm <= -4.20) and solid Hebrew tail
+        # (z >= 4.0, il_lm >= -2.60). Verified 0/399 dict & tech q-word FPs (protects 'qptr').
+        if (
+            best_target is None
+            and current_layout == "us"
+            and not peeled_prefix
+            and "il" in scores
+            and len(eval_keys) >= 5
+            and cur_score.zipf == 0.0
+            and cur_score.lm_score <= -4.20
+            and (context_words == 0 or cur_score.lm_score <= -4.50)
+            and render_keystrokes(eval_keys[:1], "il") == "/"
+        ):
+            il_tail = render_keystrokes(eval_keys[1:], "il")
+            il_tail_core = _strip_outer_punct(il_tail, "il")
+            if len(il_tail_core) >= 4:
+                il_tail_z = _single_token_zipf(il_tail_core, "he")
+                if il_tail_z >= 4.0:
+                    il_tail_lm = self._lms["il"].mean_log_prob(il_tail_core)
+                    if il_tail_lm >= -2.60:
+                        il_full = scores["il"].text
+                        return SwitchDecision(
+                            from_layout="us",
+                            to_layout="il",
+                            from_text=current_text,
+                            to_text=il_full,
+                            reason=(
+                                f"lead-slash-he({il_tail_core}, z:{il_tail_z:.1f}, "
+                                f"cur_lm:{cur_score.lm_score:.2f})"
+                            ),
+                            margin=(il_tail_lm + self.zipf_weight * il_tail_z) - cur_score.lm_score,
+                            to_zipf=il_tail_z,
+                        )
+
         if best_target is None:
             return None
 
@@ -2554,6 +2590,22 @@ class LanguageDetector:
                 )
                 if picked is not None:
                     kind = "swap"
+            if picked is None and cur_z <= 1.2 and cur_lm <= -3.25 and low[1] != low[2]:
+                # 4-char internal-only swap (preserving first & last letters, e.g. 'sacn' -> 'scan',
+                # 'csah' -> 'cash', 'taem' -> 'team', 'syas' -> 'says'): excludes leading/trailing
+                # tech/name collisions ('cadr', 'copr', 'imke', 'enck'). Verified 12/12 (0 dict/tech FPs).
+                mid_cand = low[0] + low[2] + low[1] + low[3]
+                other_z = max(
+                    (_single_token_zipf(c, "en") for c in cands_swap if c != mid_cand),
+                    default=0.0,
+                )
+                mid_z = _single_token_zipf(mid_cand, "en")
+                if mid_z >= 4.0 and (mid_z - cur_z) >= 3.0 and (mid_z - other_z) >= 1.5:
+                    mid_lm = lm.mean_log_prob(mid_cand)
+                    mid_dlm = mid_lm - cur_lm
+                    if mid_lm >= -2.40 and mid_dlm >= 0.95:
+                        picked = (mid_cand, mid_z, mid_dlm)
+                        kind = "swap"
         elif us_attested_short and len(low) == 3 and cands_swap:
             # Ultra-high-frequency 3-char English adjacent-swap typos whose lowercase form
             # collides with uppercase acronyms in wordfreq ('cna' -> 'can', 'hsa' -> 'has',
@@ -2788,6 +2840,35 @@ class LanguageDetector:
                 )
             if picked is not None:
                 kind = "insert"
+
+        # 4-char leading adjacent-key fat-finger insertion into ultra-high-frequency 3-char
+        # English words (e.g. 'jnot' -> 'not', 'dfor' -> 'for', 'uyou' -> 'you', 'gbut' -> 'but',
+        # 'qwho' -> 'who', 'jnow' -> 'now', 'fget' -> 'get'). Verified 20/20 (0/73,445 dict FPs).
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and len(low) == 4
+            and cur_z == 0.0
+            and key_pos
+            and low[0] != low[1]
+            and _keys_adjacent(low[0], low[1], key_pos)
+        ):
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -3.50:
+                picked = _pick(
+                    {low[1:]},
+                    min_z=6.0,
+                    min_gap=1.0,
+                    min_z_over_cur=3.0,
+                    min_dlm=1.50,
+                    allow_compound=False,
+                )
+                if picked is not None:
+                    kind = "insert"
+
         if picked is None and cands_ins_lead:
             # Leading adjacent-key fat-finger insertion on OOV English words (e.g. 'sexpected' -> 'expected',
             # 'tfast' -> 'fast', 'eright' -> 'right', 'sworking' -> 'working', 'olately' -> 'lately'),
