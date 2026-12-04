@@ -1035,6 +1035,30 @@ class TestDetector(unittest.TestCase):
             ("tyepscirpt", "typescript"),
             ("kuebrneets", "kubernetes"),
             ("menaingulf", "meaningful"),
+            ("fitler", "filter"),
+            ("peolpe", "people"),
+            ("reveiw", "review"),
+            ("desgin", "design"),
+            ("woont", "won't"),
+            ("wontt", "won't"),
+            ("doont", "don't"),
+            ("caant", "can't"),
+            ("isntt", "isn't"),
+            ("osomeone", "someone"),
+            ("basicaly", "basically"),
+            ("actualy", "actually"),
+            ("whyu", "why"),
+            ("notg", "not"),
+            ("cldouflare", "cloudflare"),
+            ("swiope", "swipe"),
+            ("dssktop", "desktop"),
+            ("vemuies", "venues"),
+            ("performers/vemuies", "performers/venues"),
+            ("status/nexxt", "status/next"),
+            ("before/atfer", "before/after"),
+            ("suggggeestions", "suggestions"),
+            ("commmmments", "comments"),
+            ("probbbaably", "probably"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1120,6 +1144,9 @@ class TestDetector(unittest.TestCase):
             "Ascene", "async", "await", "coffined", "porpoised", "enconmis", "enconmiscs",
             "cadr", "copr", "imke", "enck", "lnk", "Jnot",
             "Opur", "hostlers", "infields", "reputing",
+            "Fitler", "decnet", "arised", "wont", "dont", "cant", "cantt",
+            "Whyu", "savvies", "usr/bin", "src/vemuies", "etc/hosts", "a/b", "w/o", "permfremrs/",
+            "gooood", "woooow", "pleeease", "reeeally", "yessss", "yeeessss", "hmmmm",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1130,13 +1157,14 @@ class TestDetector(unittest.TestCase):
                 f"False positive split on {safe!r}",
             )
 
-        # Hebrew internal-sofit adjacent-key insertion ('מתקןם' -> 'מתקן', 'כןם' -> 'כן', 'איןם' -> 'אין')
+        # Hebrew internal-sofit adjacent-key insertion ('מתקןם' -> 'מתקן', 'כןם' -> 'כן', 'איןם' -> 'אין', 'זיוןני' -> 'זיוני')
         for typed_he, expected_he in [
             ("מתקןם", "מתקן"),
             ("כמובןם", "כמובן"),
             ("זמןם", "זמן"),
             ("איןם", "אין"),
             ("כןם", "כן"),
+            ("זיוןני", "זיוני"),
         ]:
             res_he = self.det.suggest_minor_typo(string_to_keystrokes(typed_he, "il"), "il")
             self.assertIsNotNone(res_he, f"Expected Hebrew typo fix for {typed_he!r} -> {expected_he!r}")
@@ -1155,14 +1183,32 @@ class TestDetector(unittest.TestCase):
             )
         )
 
-        # Context typo 'si this' -> 'is this' while keeping 'SI units', 'si units', 'us this' untouched
+        # Context typo 'si this' -> 'is this' and 'you se' / 'se if' -> 'see',
+        # while keeping 'SI units', 'si units', 'us this', 'iPhone SE', 'se portland' untouched
         res_si = self.det.suggest_context_typo(
             string_to_keystrokes("si", "us"), string_to_keystrokes("this", "us"), "us"
         )
         self.assertIsNotNone(res_si)
         self.assertEqual(res_si[0].to_text, "is this")
         self.assertTrue(res_si[1])
-        for w1_safe, w2_safe in [("SI", "this"), ("si", "units"), ("si", "es"), ("us", "this")]:
+        for w1_se, w2_se, exp_se, exp_prev_se in [
+            ("you", "se", "see", False),
+            ("i", "se", "see", False),
+            ("can't", "se", "see", False),
+            ("se", "if", "see if", True),
+            ("se", "fit.", "see fit.", True),
+            ("se", "what", "see what", True),
+        ]:
+            res_se = self.det.suggest_context_typo(
+                string_to_keystrokes(w1_se, "us"), string_to_keystrokes(w2_se, "us"), "us"
+            )
+            self.assertIsNotNone(res_se, f"Expected context fix for {w1_se!r} {w2_se!r}")
+            self.assertEqual(res_se[0].to_text, exp_se)
+            self.assertEqual(res_se[1], exp_prev_se)
+        for w1_safe, w2_safe in [
+            ("SI", "this"), ("si", "units"), ("si", "es"), ("us", "this"),
+            ("iphone", "SE"), ("iphone", "se"), ("you", "SE"), ("SE", "if"), ("se", "portland"),
+        ]:
             self.assertIsNone(
                 self.det.suggest_context_typo(
                     string_to_keystrokes(w1_safe, "us"), string_to_keystrokes(w2_safe, "us"), "us"
@@ -1199,7 +1245,7 @@ class TestDetector(unittest.TestCase):
         res_tk = self.det.suggest_minor_typo(string_to_keystrokes("תכעסבי", "il"), "il")
         self.assertIsNotNone(res_tk)
         self.assertEqual(res_tk.to_text, "תכעסי")
-        for safe_he_ins in ("כבמקרה", "ככלבלב", "הוטרגת"):
+        for safe_he_ins in ("כבמקרה", "ככלבלב", "הוטרגת", "שיאכפת", "מדגיעים"):
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe_he_ins, "il"), "il"),
                 f"False positive on {safe_he_ins!r}",

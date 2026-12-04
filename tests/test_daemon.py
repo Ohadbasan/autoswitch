@@ -1597,6 +1597,18 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("did we get opur tech", "did we get our tech "),
             ("move it to cluodfalre?", "move it to cloudflare?"),
             ("not really menaingulf", "not really meaningful "),
+            ("conversations pass the fitler", "conversations pass the filter "),
+            ("there woont be a vote", "there won't be a vote "),
+            ("required for osomeone without", "required for someone without "),
+            ("basicaly we want", "basically we want "),
+            ("pc is sluggish, whyu", "pc is sluggish, why "),
+            ("ah re this - cldouflare", "ah re this - cloudflare "),
+            ("the swiope card should fit", "the swipe card should fit "),
+            ("are you on dssktop", "are you on desktop "),
+            ("expose the performers/vemuies", "expose the performers/venues "),
+            ("as you se fit.", "as you see fit. "),
+            ("what's our status/nexxt step", "what's our status/next step "),
+            ("is it possible that suggggeestions", "is it possible that suggestions "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1633,6 +1645,13 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("sacn", "scan"),
             ("opur", "our"),
             ("jaavscirpt", "javascript"),
+            ("fitler", "filter"),
+            ("woont", "won't"),
+            ("osomeone", "someone"),
+            ("dssktop", "desktop"),
+            ("status/nexxt", "status/next"),
+            ("performers/vemuies", "performers/venues"),
+            ("suggggeestions", "suggestions"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))
@@ -1652,9 +1671,9 @@ class TestDaemonPassthrough(unittest.TestCase):
         # 'ואין צוךר במאת<Enter>' -> 'ואין צורך באמת\n', 'במאת לא ' -> 'באמת לא ',
         # while 'במאת האחוזים ' stays untouched.
         d_he, dm_he = self._make_daemon("il")
-        for w in ["זה", "גם", "מתקןם", "אני", "ראוה", "שהמצב", "שאת", "תכעסבי"]:
+        for w in ["זה", "גם", "מתקןם", "אני", "ראוה", "שהמצב", "שאת", "תכעסבי", "זיוןני", "מוח"]:
             dm_he.process_events(_tap_keystrokes(d_he, string_to_keystrokes(w, "il"), trailing_space=True))
-        self.assertEqual(d_he.text, "זה גם מתקן אני רואה שהמצב שאת תכעסי ")
+        self.assertEqual(d_he.text, "זה גם מתקן אני רואה שהמצב שאת תכעסי זיוני מוח ")
         self.assertEqual(d_he.layout, "il")
 
         d_bm, dm_bm = self._make_daemon("il")
