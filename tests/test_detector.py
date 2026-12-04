@@ -1078,6 +1078,18 @@ class TestDetector(unittest.TestCase):
             ("artricle", "article"),
             ("systerms", "systems"),
             ("centrury", "century"),
+            ("ncie", "nice"),
+            ("hepl", "help"),
+            ("watn", "want"),
+            ("opne", "open"),
+            ("tehm", "them"),
+            ("ocde", "code"),
+            ("messagef", "message"),
+            ("becausew", "because"),
+            ("peoplek", "people"),
+            ("languagef", "language"),
+            ("keybod?", "keyboard?"),
+            ("keybrd", "keyboard"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1136,6 +1148,12 @@ class TestDetector(unittest.TestCase):
             ("abook", "a book"),
             ("afeature", "a feature"),
             ("aproblem", "a problem"),
+            ("missedone", "missed one"),
+            ("goodone", "good one"),
+            ("niceone", "nice one"),
+            ("newone", "new one"),
+            ("fixedone", "fixed one"),
+            ("triedone", "tried one"),
         ]:
             res = self.det.suggest_missing_space_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected missing-space split for {typed!r} -> {expected!r}")
@@ -1167,6 +1185,10 @@ class TestDetector(unittest.TestCase):
             "Whyu", "savvies", "usr/bin", "src/vemuies", "etc/hosts", "a/b", "w/o", "permfremrs/",
             "gooood", "woooow", "pleeease", "reeeally", "yessss", "yeeessss", "hmmmm",
             "blankest", "Mistrake", ":shru", ":smil", ":thumbsup", ":wq",
+            "Ncie", "ptal", "guuy", "missedonec", "someone", "milestone", "timezone",
+            "standalone", "CapitalOne", "MediaOne", "Missedone",
+            "journald", "dockerd", "bluetoothd", "printf", "sprintf", "fprintf", "Messagef",
+            "Keybod", "passwd", "stdout", "stderr", "youll", "ned",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1199,7 +1221,8 @@ class TestDetector(unittest.TestCase):
                 f"False positive Hebrew typo fix on {safe_he_omit!r}",
             )
 
-        # Hebrew lookbehind context disambiguation ('אני ראוה' -> 'אני רואה'; keeps 'חלון ראוה')
+        # Hebrew lookbehind context disambiguation ('אני ראוה' -> 'אני רואה', 'את אוצה' -> 'את רוצה';
+        # keeps 'חלון ראוה' and 'הזמן אוצה' untouched) and deep prefix check for idle final-swap safety.
         res_ctx_he = self.det.suggest_context_typo(
             string_to_keystrokes("אני", "il"), string_to_keystrokes("ראוה", "il"), "il"
         )
@@ -1211,6 +1234,24 @@ class TestDetector(unittest.TestCase):
                 string_to_keystrokes("חלון", "il"), string_to_keystrokes("ראוה", "il"), "il"
             )
         )
+        for prev_he in ("את", "אתה", "אני", "לא", "מה"):
+            res_otza = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_he, "il"), string_to_keystrokes("אוצה", "il"), "il"
+            )
+            self.assertIsNotNone(res_otza, f"Expected '{prev_he} אוצה' -> 'רוצה'")
+            self.assertEqual(res_otza[0].to_text, "רוצה")
+            self.assertFalse(res_otza[1])
+        self.assertIsNone(
+            self.det.suggest_context_typo(
+                string_to_keystrokes("הזמן", "il"), string_to_keystrokes("אוצה", "il"), "il"
+            )
+        )
+        self.assertFalse(self.det.is_deep_prefix(string_to_keystrokes("רוהצ", "il"), "il"))
+        for deep_pre, lay in [("מיינ", "il"), ("האתמ", "il"), ("לדרב", "il"), ("shti", "us"), ("veyr", "us")]:
+            self.assertTrue(
+                self.det.is_deep_prefix(string_to_keystrokes(deep_pre, lay), lay),
+                f"Expected is_deep_prefix=True for {deep_pre!r} [{lay}]",
+            )
 
         # Context typo 'si this' -> 'is this' and 'you se' / 'se if' -> 'see',
         # while keeping 'SI units', 'si units', 'us this', 'iPhone SE', 'se portland' untouched

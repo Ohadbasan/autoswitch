@@ -1753,6 +1753,95 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(d_em.text, "won't :shru\n")
         self.assertEqual(d_em.layout, "us")
 
+        # Idle-pause final-2-char swap ('מה אתה רוהצ' -> 'מה אתה רוצה') & lookbehind context
+        # ('מה את אוצה' -> 'מה את רוצה'), while deep word prefixes ('האתמ', 'מיינ', 'veyr', 'shti')
+        # and short context prefixes ('i se', 'can ou') stay untouched on idle pause.
+        d_rh, dm_rh = self._make_daemon("il")
+        dm_rh.process_events(
+            _tap_keystrokes(d_rh, string_to_keystrokes("מה", "il"), trailing_space=True)
+            + _tap_keystrokes(d_rh, string_to_keystrokes("אתה", "il"), trailing_space=True)
+            + _tap_keystrokes(d_rh, string_to_keystrokes("רוהצ", "il"), trailing_space=False)
+        )
+        self.assertTrue(dm_rh._try_idle_correction(now=dm_rh._last_key_time + 0.40))
+        self.assertEqual(d_rh.text, "מה אתה רוצה")
+
+        d_oz, dm_oz = self._make_daemon("il")
+        dm_oz.process_events(
+            _tap_keystrokes(d_oz, string_to_keystrokes("מה", "il"), trailing_space=True)
+            + _tap_keystrokes(d_oz, string_to_keystrokes("את", "il"), trailing_space=True)
+            + _tap_keystrokes(d_oz, string_to_keystrokes("אוצה", "il"), trailing_space=False)
+        )
+        self.assertTrue(dm_oz._try_idle_correction(now=dm_oz._last_key_time + 0.40))
+        self.assertEqual(d_oz.text, "מה את רוצה")
+
+        for safe_deep, lay in [("האתמ", "il"), ("מיינ", "il"), ("perido", "us"), ("fiedl", "us")]:
+            d_dp, dm_dp = self._make_daemon(lay)
+            dm_dp.process_events(
+                _tap_keystrokes(d_dp, string_to_keystrokes(safe_deep, lay), trailing_space=False)
+            )
+            self.assertFalse(
+                dm_dp._try_idle_correction(now=dm_dp._last_key_time + 0.40),
+                f"Unexpected idle final-swap on deep prefix {safe_deep!r}",
+            )
+            self.assertEqual(d_dp.text, safe_deep)
+
+        for p_short, w_short in [("i", "se"), ("can", "ou")]:
+            d_sc, dm_sc = self._make_daemon("us")
+            dm_sc.process_events(
+                _tap_keystrokes(d_sc, string_to_keystrokes(p_short, "us"), trailing_space=True)
+                + _tap_keystrokes(d_sc, string_to_keystrokes(w_short, "us"), trailing_space=False)
+            )
+            self.assertFalse(dm_sc._try_idle_correction(now=dm_sc._last_key_time + 0.40))
+            self.assertEqual(d_sc.text, f"{p_short} {w_short}")
+
+        # End-to-end regressions for 'ncie' -> 'nice', 'missedone ' -> 'missed one ',
+        # 'messagef ' -> 'message ', and 'keybod?' -> 'keyboard?'.
+        for phrase, expected in [
+            ("it's so ncie to use just tpye", "it's so nice to use just type "),
+            ("ah it missedone", "ah it missed one "),
+            ("not on the last messagef", "not on the last message "),
+            ("did you try the android keybod?", "did you try the android keyboard?"),
+        ]:
+            d_r2, dm_r2 = self._make_daemon("us")
+            words = phrase.split(" ")
+            evs_r2 = []
+            for idx, w in enumerate(words):
+                tr = (idx < len(words) - 1) or not phrase.endswith("?")
+                evs_r2 += _tap_keystrokes(d_r2, string_to_keystrokes(w, "us"), trailing_space=tr)
+            dm_r2.process_events(evs_r2)
+            self.assertEqual(d_r2.text, expected)
+
+        # Kernel val==2 repeat shorter than GNOME compositor repeat delay (251ms < 440ms) must NOT
+        # poison 'nbmur gctx ' -> 'מנצור עבאס ', whereas holding past 440ms MUST still poison.
+        d_nb, dm_nb = self._make_daemon("us")
+        dm_nb._repeat_delay_s = 0.44
+        ks_n = string_to_keystrokes("n", "us")[0]
+        evs_nb = [
+            RawKeyEvent(code=ks_n.code, value=1, timestamp=100.000, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=ks_n.code, value=2, timestamp=100.251, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=ks_n.code, value=0, timestamp=100.266, is_pointer=False, device_name="sim"),
+        ]
+        for ch in "bmur":
+            kch = string_to_keystrokes(ch, "us")[0]
+            evs_nb += [d_nb.physical_event(kch.code, 1), d_nb.physical_event(kch.code, 0)]
+        evs_nb += [d_nb.physical_event(KEY_SPACE, 1), d_nb.physical_event(KEY_SPACE, 0)]
+        evs_nb += _tap_keystrokes(d_nb, string_to_keystrokes("gctx", "us"), trailing_space=True)
+        dm_nb.process_events(evs_nb)
+        self.assertEqual(d_nb.text, "מנצור עבאס ")
+        self.assertEqual(d_nb.layout, "il")
+
+        d_lh, dm_lh = self._make_daemon("us")
+        dm_lh._repeat_delay_s = 0.44
+        evs_lh = _tap_keystrokes(d_lh, string_to_keystrokes("that", "us"), trailing_space=True)
+        ks_g2 = string_to_keystrokes("g", "us")[0]
+        evs_lh += [
+            RawKeyEvent(code=ks_g2.code, value=1, timestamp=200.000, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=ks_g2.code, value=2, timestamp=200.460, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=ks_g2.code, value=0, timestamp=200.520, is_pointer=False, device_name="sim"),
+        ]
+        dm_lh.process_events(evs_lh)
+        self.assertTrue(dm_lh._buf_poisoned)
+
         # Elongated wrong-layout word with back-correction: 'tv xcccv ' -> 'אה סבבבה '
         d_el, dm_el = self._make_daemon("us")
         dm_el.process_events(

@@ -141,6 +141,36 @@ class _DoubleTapState:
     last_tap: float = 0.0
 
 
+_CACHED_COMPOSITOR_REPEAT_DELAY_S: Optional[float] = None
+
+
+def _get_compositor_repeat_delay_s() -> float:
+    """On Linux GNOME/Mutter, query the compositor's software key-repeat delay (default 500ms)
+    and return a conservative poison threshold (delay - 60ms, e.g. 0.44s). Kernel evdev sends
+    val==2 at ~250ms, which forward_raw() ignores; holds shorter than the compositor delay emit
+    only 1 character and must not poison the word buffer. Returns 0.0 if unknown."""
+    global _CACHED_COMPOSITOR_REPEAT_DELAY_S
+    if _CACHED_COMPOSITOR_REPEAT_DELAY_S is not None:
+        return _CACHED_COMPOSITOR_REPEAT_DELAY_S
+    delay_s = 0.0
+    if sys.platform.startswith("linux"):
+        try:
+            out = subprocess.check_output(
+                ["gsettings", "get", "org.gnome.desktop.peripherals.keyboard", "delay"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=0.5,
+            ).strip()
+            parts = out.split()
+            ms = int(parts[-1]) if parts else 0
+            if 150 <= ms <= 2000:
+                delay_s = max(0.18, (ms - 60) / 1000.0)
+        except Exception:
+            delay_s = 0.0
+    _CACHED_COMPOSITOR_REPEAT_DELAY_S = delay_s
+    return delay_s
+
+
 class AutoSwitchDaemon:
     def __init__(
         self,
@@ -176,6 +206,8 @@ class AutoSwitchDaemon:
         self._held_shift: Set[int] = set()
         self._held_mods: Set[int] = set()
         self._held_keys: Set[int] = set()
+        self._key_down_ts: Dict[int, float] = {}
+        self._repeat_delay_s: float = _get_compositor_repeat_delay_s()
         self._word_buf: List[KeyStroke] = []
         self._word_mid_switched = False
         self._word_idle_corrected = False
@@ -331,6 +363,7 @@ class AutoSwitchDaemon:
             return
         if val == 1:
             self._held_keys.add(code)
+            self._key_down_ts[code] = ev.timestamp
             if code in SHIFT_KEYS:
                 self._held_shift.add(code)
             elif code in NON_SHIFT_MODIFIERS:
@@ -801,13 +834,23 @@ class AutoSwitchDaemon:
             # Only apply mid-pause single-word typos where the user already typed past the error
             # (same final char, not an unclosed omission or trailing double-letter like 'congressionall',
             # and solid target frequency for short words so rare name prefixes stay untouched).
-            # When the word already ends with closing punctuation (e.g. 'corect)'), omissions are safe
-            # because the word itself is finished.
+            # Exceptions:
+            # - Closing punctuation (e.g. 'corect)'): omissions are safe because the word is finished.
+            # - Final-2-char swap on a 4+ char word into a top-frequency target (Zipf >= 5.0) that is
+            #   not a prefix of any attested word down to Zipf ~2.0 (e.g. 'רוהצ' -> 'רוצה', 'wiht' -> 'with').
             closed_punct = rendered[-1] in '.,!?;:)]}"\''
             min_idle_z = 3.8 if len(rendered) <= 6 else 3.5
+            final_char_ok = bool(typo.to_text) and (
+                typo.to_text[-1].lower() == rendered[-1].lower()
+                or (
+                    typo.kind == "swap"
+                    and len(rendered) >= 4
+                    and typo.to_zipf >= 5.0
+                    and not self.detector.is_deep_prefix(keys, current_layout)
+                )
+            )
             if (
-                not typo.to_text
-                or typo.to_text[-1].lower() != rendered[-1].lower()
+                not final_char_ok
                 or typo.kind == "case"
                 or (typo.kind == "omit" and not closed_punct)
                 or typo.to_zipf < min_idle_z
@@ -829,17 +872,30 @@ class AutoSwitchDaemon:
         ):
             prev_w = prior_chain[-1]
             if not any(ks.code == KEY_SPACE for ks in prev_w.keys):
-                space_typo = self.detector.suggest_space_shift_typo(
-                    prev_w.keys, keys, current_layout
-                )
-                if (
-                    space_typo is not None
-                    and space_typo.to_text
-                    and space_typo.to_text[-1].lower() == rendered[-1].lower()
-                ):
-                    typo = space_typo
-                    delete_typo_count = len(prev_w.keys) + 1 + len(keys)
-                    replaced_prev_word = True
+                if not is_prefix and len(rendered) >= 4:
+                    ctx_res = self.detector.suggest_context_typo(
+                        prev_w.keys, keys, current_layout
+                    )
+                    if ctx_res is not None:
+                        ctx_typo, replaces_prev = ctx_res
+                        if (
+                            not replaces_prev
+                            and ctx_typo.to_text
+                            and ctx_typo.to_text[-1].lower() == rendered[-1].lower()
+                        ):
+                            typo = ctx_typo
+                if typo is None:
+                    space_typo = self.detector.suggest_space_shift_typo(
+                        prev_w.keys, keys, current_layout
+                    )
+                    if (
+                        space_typo is not None
+                        and space_typo.to_text
+                        and space_typo.to_text[-1].lower() == rendered[-1].lower()
+                    ):
+                        typo = space_typo
+                        delete_typo_count = len(prev_w.keys) + 1 + len(keys)
+                        replaced_prev_word = True
 
         if typo is None or self._is_typo_blocked_by_user(current_layout, typo.from_text, now_ts):
             return False
@@ -2308,8 +2364,28 @@ class AutoSwitchDaemon:
                 self._forward(code, val)
                 return
 
-        # Any key release: always forward
+        # Any key release: always forward; also detect long key holds that may have triggered
+        # compositor software key-repeat even without a late kernel val==2 event.
         if val == 0:
+            down_ts = self._key_down_ts.pop(code, None)
+            if (
+                self._passthrough
+                and down_ts is not None
+                and self._repeat_delay_s > 0.0
+                and (ev.timestamp - down_ts) >= self._repeat_delay_s
+                and (code in PRINTABLE_KEYS or code == KEY_BACKSPACE)
+                and not self._held_mods
+            ):
+                self._word_buf.clear()
+                self._word_mid_switched = False
+                self._word_chain.clear()
+                self._last_completed = None
+                self._buf_poisoned = True
+                self._poison_saw_char = code in PRINTABLE_KEYS
+                if code == KEY_BACKSPACE:
+                    self._poison_bs_count += 2
+                    self._last_bs_time = time.monotonic()
+                    self._cursor_edited_at = self._last_bs_time
             self._forward(code, 0)
             return
 
@@ -2424,8 +2500,16 @@ class AutoSwitchDaemon:
                 return
             if val == 2 and self._passthrough:
                 # Wayland/Mutter drives its own key-repeat rate independently of kernel val==2
-                # events (which forward_raw ignores), so we can no longer know the exact on-screen
-                # character count; poison until the next word boundary to prevent miscounted deletes.
+                # events (which forward_raw ignores). Holds shorter than the compositor repeat
+                # delay emit only 1 Backspace; once held long enough to repeat, poison until the
+                # next word boundary to prevent miscounted deletes.
+                down_ts = self._key_down_ts.get(code)
+                if (
+                    self._repeat_delay_s > 0.0
+                    and down_ts is not None
+                    and (ev.timestamp - down_ts) < self._repeat_delay_s
+                ):
+                    return
                 self._word_buf.clear()
                 self._word_mid_switched = False
                 self._word_chain.clear()
@@ -2551,10 +2635,17 @@ class AutoSwitchDaemon:
                 self._post_punct_at = 0.0
 
             if val == 2 and self._passthrough:
-                # Wayland/Mutter drives software key-repeat on its own timer while forward_raw()
-                # ignores kernel val==2 events; appending val==2 to _word_buf would desync
-                # len(_word_buf) from the characters on screen and over-delete previous words.
+                # Wayland/Mutter drives software key-repeat on its own timer (default 500ms) while
+                # forward_raw() ignores kernel val==2 events (~250ms). Never append val==2 to
+                # _word_buf; only poison once held long enough for compositor repeat to fire.
                 self._forward(code, val)
+                down_ts = self._key_down_ts.get(code)
+                if (
+                    self._repeat_delay_s > 0.0
+                    and down_ts is not None
+                    and (ev.timestamp - down_ts) < self._repeat_delay_s
+                ):
+                    return
                 self._word_buf.clear()
                 self._word_mid_switched = False
                 self._word_chain.clear()

@@ -3,6 +3,7 @@ Zero hard-coded word lists."""
 
 from __future__ import annotations
 
+import bisect
 import itertools
 from dataclasses import dataclass
 from pathlib import Path
@@ -346,6 +347,16 @@ _HE_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
                 "עוד", "רק", "ממש", "פשוט", "תמיד", "עדיין",
             }),
             "רואה",
+        ),
+    ),
+    "אוצה": (
+        (
+            frozenset({
+                "אני", "אתה", "את", "הוא", "היא", "לא", "גם", "כבר",
+                "עוד", "רק", "ממש", "פשוט", "תמיד", "עדיין",
+                "מי", "מה", "למה", "אם", "שאני", "שאתה", "שאת", "שהוא", "שהיא",
+            }),
+            "רוצה",
         ),
     ),
 }
@@ -910,7 +921,7 @@ def _compound_zipf(word: str, lang: str) -> float:
 
 _TARGET_COMPOUND_BLOCK_PARTS = frozenset({
     "that", "this", "with", "from", "have", "were", "been", "they", "them",
-    "what", "when", "will", "ones", "than", "then", "into", "onto", "very",
+    "what", "when", "will", "ones", "once", "than", "then", "into", "onto", "very",
     "just", "some", "more", "most", "also", "only", "such", "does", "cant",
 })
 
@@ -983,6 +994,7 @@ class LanguageDetector:
         self._models_dir = models_dir
         self._lms: Dict[str, NeuralCharLM] = {}
         self._prefixes: Dict[str, Set[str]] = {}
+        self._deep_words: Dict[str, List[str]] = {}
         self._long_vocab: Dict[str, Set[str]] = {}
         self._en_skel_vocab: Dict[str, List[Tuple[float, str]]] = {}
         self._en_anchor_vocab: Dict[Tuple[str, int], List[Tuple[str, float]]] = {}
@@ -995,6 +1007,10 @@ class LanguageDetector:
             if path.is_file():
                 self._lms[layout] = NeuralCharLM(path)
                 self._prefixes[layout] = self._build_prefix_set(lang)
+                deep_n = 100000 if lang == "en" else 200000
+                self._deep_words[layout] = sorted(
+                    w for w in wordfreq.top_n_list(lang, deep_n) if len(w) >= 5
+                )
                 if lang == "en":
                     self._long_vocab[layout] = self._build_long_vocab(lang)
                     (
@@ -1737,6 +1753,25 @@ class LanguageDetector:
             return False
         core = _strip_outer_punct(text, layout).lower()
         return len(core) >= 3 and core in prefs
+
+    def is_deep_prefix(self, keys: List[KeyStroke], layout: str) -> bool:
+        """Return True if `keys` rendered under `layout` is a strict prefix of any attested word
+        down to Zipf ~2.0 (top 100k EN / 200k HE), checked in O(log N) via bisect."""
+        words = self._deep_words.get(layout)
+        if not words:
+            return False
+        text = render_keystrokes(keys, layout)
+        if not text:
+            return False
+        core = _strip_outer_punct(text, layout).lower()
+        if len(core) < 3:
+            return False
+        idx = bisect.bisect_left(words, core)
+        while idx < len(words) and words[idx].startswith(core):
+            if len(words[idx]) > len(core):
+                return True
+            idx += 1
+        return False
 
     def back_correct_keys(
         self,
@@ -2761,8 +2796,12 @@ class LanguageDetector:
             and len(low) == 4
             and cands_swap
         ):
-            # Catastrophically un-English 4-char OOV adjacent-swap typos into medium-freq words
-            # (e.g. 'htru' -> 'thru', w_lm=-4.08, Δlm=+1.17). 0/73,445 dict FPs & 0 tech/CLI FPs.
+            # 1) Catastrophically un-English 4-char OOV adjacent-swap typos into medium-freq words
+            #    (e.g. 'htru' -> 'thru', w_lm=-4.08, Δlm=+1.17). 0/73,445 dict FPs & 0 tech/CLI FPs.
+            # 2) Lowercase 4-char OOV adjacent-swap typos into top-frequency words (z >= 5.0)
+            #    with strong LM jump (e.g. 'ncie' -> 'nice', 'hepl' -> 'help', 'watn' -> 'want',
+            #    'tehm' -> 'them', 'opne' -> 'open', 'ocde' -> 'code', 'eyah' -> 'yeah').
+            #    0/3,169 4-letter dict FPs; protects capitalized proper nouns and expressive repeats.
             if cur_lm is None:
                 cur_lm = lm.mean_log_prob(low)
             if cur_lm <= -3.50:
@@ -2772,6 +2811,16 @@ class LanguageDetector:
                     min_gap=1.0,
                     min_z_over_cur=2.6,
                     min_dlm=1.05,
+                )
+                if picked is not None:
+                    kind = "swap"
+            if picked is None and not is_title and cur_lm <= -2.70:
+                picked = _pick(
+                    cands_swap,
+                    min_z=5.0,
+                    min_gap=1.0,
+                    min_z_over_cur=2.6,
+                    min_dlm=0.72,
                 )
                 if picked is not None:
                     kind = "swap"
@@ -3475,6 +3524,34 @@ class LanguageDetector:
             )
             if picked is not None:
                 kind = "insert"
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and cur_z == 0.0
+            and len(low) >= 7
+            and key_pos
+            and low[-1] not in ("s", "d", "y", "a", "e", "i", "o", "r", "n")
+            and _keys_adjacent(low[-1], low[-3], key_pos)
+        ):
+            # Lowercase 7+ char OOV trailing 2-key rollover graze (e.g. 'messagef' -> 'message'
+            # from g->e->f, 'becausew' -> 'because', 'peoplek' -> 'people', 'changef' -> 'change'):
+            # excludes morphological/daemon suffixes (-s/-d/-y/-a/-e/-i/-o/-r/-n) and proper nouns.
+            # Verified 0/73,445 dict FPs and 0/7,983 stdlib FPs.
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -2.40:
+                picked = _pick(
+                    {low[:-1]},
+                    min_z=4.5,
+                    min_gap=1.3,
+                    min_z_over_cur=3.0,
+                    min_dlm=0.45,
+                    allow_compound=False,
+                )
+                if picked is not None:
+                    kind = "insert"
         # Lowercase 5-char internal single-char insertion into an ultra-high-frequency 4-char word
         # (e.g. 'theis' -> 'this', 'thias' -> 'this', 'wirth' -> 'with', 'thait' -> 'that', 'froem' -> 'from').
         # Requires lowercase (protects proper nouns 'Theis'/'Wirth'), cur_z < 2.6, target z >= 6.5 (0/63,875 dict FPs).
@@ -4119,6 +4196,24 @@ class LanguageDetector:
                         if clm_o2 >= -2.00 and dlm_o2 >= 0.65:
                             picked = (bc_o2, bz_o2, dlm_o2)
                             kind = "omit2"
+                if picked is None and not is_title and cur_lm <= -2.70:
+                    # Anchored 2-char internal omission for compound targets whose char-LM sits
+                    # between -2.50 and -2.00 (e.g. 'keybod' -> 'keyboard', 'keybrd' -> 'keyboard'):
+                    # requires matching 4-char prefix AND final char. 0/73,445 dict FPs, 0/7,983 stdlib FPs.
+                    omit2_anch = [
+                        (z, c)
+                        for c, z in self._en_anchor_vocab.get((low[:3], len(low) + 2), ())
+                        if z >= 4.0 and c[:4] == low[:4] and c[-1] == low[-1] and _is_subseq(low, c)
+                    ]
+                    if omit2_anch:
+                        omit2_anch.sort(reverse=True)
+                        bz_oa, bc_oa = omit2_anch[0]
+                        if len(omit2_anch) == 1 or (bz_oa - omit2_anch[1][0]) >= 0.8:
+                            clm_oa = lm.mean_log_prob(bc_oa)
+                            dlm_oa = clm_oa - cur_lm
+                            if clm_oa >= -2.50 and dlm_oa >= 0.45:
+                                picked = (bc_oa, bz_oa, dlm_oa)
+                                kind = "omit2"
 
         # Anchored internal 2-edit Damerau-Levenshtein fallback for long OOV English words
         # (e.g. 'maintentce' -> 'maintenance', 'senstrence' -> 'sentence'):
@@ -4687,6 +4782,20 @@ class LanguageDetector:
                             ok = True
                     # Path 3: Common verb/infinitive phrase + 'to' ('wantto', 'haveto', 'goingto', 'needto')
                     elif cur_z <= 1.6 and b == "to" and a in _EN_VERB_TO_STEMS and dlm >= 0.40:
+                        ok = True
+                    # Path 3b: Strictly OOV lowercase common word + 'one' ('missedone' -> 'missed one',
+                    # 'goodone' -> 'good one', 'niceone' -> 'nice one', 'newone' -> 'new one',
+                    # 'fixedone' -> 'fixed one', 'triedone' -> 'tried one', 'needone' -> 'need one').
+                    # Protects attested words/compounds ('someone', 'milestone', 'timezone', 'standalone')
+                    # and brands ('CapitalOne', 'MediaOne'). 0/73,445 dict FPs.
+                    elif (
+                        not is_title
+                        and cur_z == 0.0
+                        and b == "one"
+                        and len(a) >= 3
+                        and za >= 4.6
+                        and dlm >= 0.35
+                    ):
                         ok = True
 
                 if ok:
