@@ -1608,6 +1608,7 @@ class AutoSwitchDaemon:
                         trigger_shift=trigger.shift,
                         open_single_quote=was_open_single_quote,
                         enter_graze_apos=enter_graze_apos,
+                        clause_end=is_enter,
                     )
                 )
                 if typo is None:

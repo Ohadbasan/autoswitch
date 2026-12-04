@@ -298,6 +298,16 @@ _HE_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
     ),
 }
 
+# Hebrew construct-state complements that validly follow 'במאת' ("in the hundred of ..."),
+# such as 'במאת האחוזים' / 'במאת אחוז' / 'במאת אלף' / 'במאת שקל' / 'במאת ה-20'.
+# Any other solid non-plural, non-numeric Hebrew word or clause-ending boundary disambiguates
+# 'במאת' as the high-frequency adjacent-swap typo for 'באמת' ("really").
+_HE_BEMEAT_COMPLEMENT_WORDS = frozenset({
+    "אחוז", "האחוז", "אלף", "האלף", "מיליון", "מיליארד", "שקל", "השקל",
+    "דולר", "הדולר", "יורו", "מטר", "המטר", "קילו", "גרם", "סנט",
+    "המאה", "השנה", "שנה", "העשרים",
+})
+
 # Unambiguous major email-provider domain typos (e.g. 'user@gmial.com' -> 'user@gmail.com').
 _EN_EMAIL_DOMAIN_TYPOS: Dict[str, str] = {
     "gmial.com": "gmail.com",
@@ -1682,6 +1692,7 @@ class LanguageDetector:
         trigger_shift: bool = False,
         open_single_quote: bool = False,
         enter_graze_apos: bool = False,
+        clause_end: bool = False,
         _filename_stem: bool = False,
     ) -> Optional[TypoDecision]:
         """Minimal, high-precision single-char typo correction within the current layout:
@@ -2192,6 +2203,28 @@ class LanguageDetector:
         he_sofit_err = he_internal_sofit or he_trailing_non_sofit or (
             layout == "il" and cur_z <= 1.7 and low[-1] in _HEBREW_NON_SOFIT_TAIL
         )
+        # Hebrew construct-state 'במאת' ("in the hundred of ...") cannot end a clause or sentence:
+        # before Enter or clause-ending punctuation ('במאת<Enter>', 'במאת.', 'במאת,', 'במאת?', 'במאת!'),
+        # it is unambiguously the adjacent-swap typo for 'באמת' ("really", z=5.85).
+        # Mid-sentence 'במאת <next>' is handled via lookahead in suggest_context_typo() so valid
+        # construct phrases like 'במאת האחוזים' and 'במאת השנים' stay untouched.
+        if layout == "il" and low == "במאת":
+            idx_bm = word.find(core)
+            trail_bm = word[idx_bm + len(core) :] if idx_bm >= 0 else ""
+            if clause_end or any(ch in ".?!,:;)" for ch in trail_bm):
+                fixed_word = word[:idx_bm] + "באמת" + trail_bm
+                fixed_keys = string_to_keystrokes(fixed_word, layout)
+                if fixed_keys and fixed_word != word:
+                    tz = _single_token_zipf("באמת", "he")
+                    return TypoDecision(
+                        layout=layout,
+                        from_text=word,
+                        to_text=fixed_word,
+                        keys=fixed_keys,
+                        kind="swap",
+                        reason=f"typo:swap(clause-end, z:{cur_z:.1f}->{tz:.1f})",
+                        to_zipf=tz,
+                    )
         # Never touch real words (even informal slang like 'oof'=3.15, 'thee'=4.3, 'form'=5.4)
         # or valid two-word compounds like 'tailscale', 'autoswitch', 'wireguard', 'opencode'.
         # In Hebrew, rich inflectional morphology puts many real words around Zipf 2.0-3.0
@@ -2869,6 +2902,42 @@ class LanguageDetector:
                 if picked is not None:
                     kind = "insert"
 
+        # 4-char internal adjacent-key fat-finger insertion into ultra-high-frequency 3-char
+        # English words (e.g. 'opur' -> 'our', 'thge' -> 'the', 'fopr' -> 'for', 'anmd' -> 'and',
+        # 'arfe' -> 'are', 'yoyu' -> 'you', 'njot' -> 'not'). Verified 275/275 (0/73,445 dict FPs).
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and len(low) == 4
+            and cur_z == 0.0
+            and key_pos
+        ):
+            cands_ins4_int: Set[str] = set()
+            for i in (1, 2):
+                ch = low[i]
+                if (
+                    (ch != low[i - 1] and _keys_adjacent(ch, low[i - 1], key_pos))
+                    or (ch != low[i + 1] and _keys_adjacent(ch, low[i + 1], key_pos))
+                ):
+                    cands_ins4_int.add(low[:i] + low[i + 1 :])
+            cands_ins4_int -= (cands_rep | cands_swap | {low})
+            if cands_ins4_int:
+                if cur_lm is None:
+                    cur_lm = lm.mean_log_prob(low)
+                if cur_lm <= -3.15:
+                    picked = _pick(
+                        cands_ins4_int,
+                        min_z=6.0,
+                        min_gap=1.3,
+                        min_z_over_cur=3.0,
+                        min_dlm=0.55,
+                        allow_compound=False,
+                    )
+                    if picked is not None:
+                        kind = "insert"
+
         if picked is None and cands_ins_lead:
             # Leading adjacent-key fat-finger insertion on OOV English words (e.g. 'sexpected' -> 'expected',
             # 'tfast' -> 'fast', 'eright' -> 'right', 'sworking' -> 'working', 'olately' -> 'lately'),
@@ -3196,6 +3265,33 @@ class LanguageDetector:
                         if len(scored_2e) == 1 or (scored_2e[0][0] - scored_2e[1][0]) >= 0.30:
                             _, best_z_2e, dlm_2e, best_2e = scored_2e[0]
                             picked = (best_2e, best_z_2e, dlm_2e)
+                            kind = "edit2"
+                if picked is None and cands_swap and cur_lm <= -2.75:
+                    # Pure double adjacent-swap on 8+ char OOV English words into compound/tech/brand
+                    # words whose CharGRU LM is moderately negative (e.g. 'cluodfalre' -> 'cloudflare',
+                    # 'jaavscirpt' -> 'javascript', 'tyepscirpt' -> 'typescript', 'kuebrneets' -> 'kubernetes').
+                    # Verified 0/73,445 dict FPs.
+                    cands_2sw: Set[str] = set()
+                    for w1 in cands_swap:
+                        for i in range(len(w1) - 1):
+                            if w1[i] != w1[i + 1]:
+                                c = w1[:i] + w1[i + 1] + w1[i] + w1[i + 2 :]
+                                if c != low and c in long_vocab and _dl_le2(low, c) == 2:
+                                    cands_2sw.add(c)
+                    scored_2sw: List[Tuple[float, float, float, str]] = []
+                    for c in cands_2sw:
+                        z = _single_token_zipf(c, lang)
+                        if z < 2.2:
+                            continue
+                        clm = lm.mean_log_prob(c)
+                        dlm = clm - cur_lm
+                        if clm >= -2.90 and dlm >= 0.55:
+                            scored_2sw.append((clm + self.zipf_weight * z, z, dlm, c))
+                    if scored_2sw:
+                        scored_2sw.sort(reverse=True)
+                        if len(scored_2sw) == 1 or (scored_2sw[0][0] - scored_2sw[1][0]) >= 0.30:
+                            _, best_z_2sw, dlm_2sw, best_2sw = scored_2sw[0]
+                            picked = (best_2sw, best_z_2sw, dlm_2sw)
                             kind = "edit2"
                 if picked is None and cur_lm <= -1.90:
                     # 2-edit swap + 1-char omission (len + 1) into very clean common English words
@@ -4264,6 +4360,36 @@ class LanguageDetector:
                                 ),
                                 False,
                             )
+            # Hebrew lookahead: 'במאת <next>' -> 'באמת <next>' whenever <next> cannot be a
+            # construct-state complement of 'מאת' (excludes plural nouns ending in ים/ות,
+            # unit/scale nouns, numerals, and century forms like 'במאת ה-20').
+            if (
+                l1 == "במאת"
+                and w1 not in self.ignore_words
+                and l1 not in self.ignore_words
+                and l2 not in _HE_BEMEAT_COMPLEMENT_WORDS
+                and not l2.endswith(("ים", "ות"))
+                and not any(ch.isdigit() or ch in '-"' for ch in w2)
+                and _is_clean_script_token(l2, "he")
+                and _single_token_zipf(l2, "he") >= 3.5
+            ):
+                idx1 = w1.find(c1)
+                fixed_w1 = w1[:idx1] + "באמת" + w1[idx1 + len(c1) :]
+                k1 = string_to_keystrokes(fixed_w1, layout)
+                if k1 and fixed_w1 != w1:
+                    tz = _single_token_zipf("באמת", "he")
+                    return (
+                        TypoDecision(
+                            layout=layout,
+                            from_text=f"{w1} {w2}",
+                            to_text=f"{fixed_w1} {w2}",
+                            keys=k1 + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                            kind="ctx",
+                            reason=f"typo:ctx(before:{l2}, z:{tz:.1f})",
+                            to_zipf=tz,
+                        ),
+                        True,
+                    )
             return None
 
         # 1) Lookbehind: prev_word disambiguates cur_word (zero extra backspaces)

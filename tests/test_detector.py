@@ -1024,6 +1024,16 @@ class TestDetector(unittest.TestCase):
             ("sacn", "scan"),
             ("csah", "cash"),
             ("taem", "team"),
+            ("opur", "our"),
+            ("thge", "the"),
+            ("fopr", "for"),
+            ("anmd", "and"),
+            ("arfe", "are"),
+            ("yoyu", "you"),
+            ("cluodfalre", "cloudflare"),
+            ("jaavscirpt", "javascript"),
+            ("tyepscirpt", "typescript"),
+            ("kuebrneets", "kubernetes"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1108,6 +1118,7 @@ class TestDetector(unittest.TestCase):
             "so,me", "co,me", "we,ll", "a,ll", "al,so", "key,val", "x,y", "1,000",
             "Ascene", "async", "await", "coffined", "porpoised", "enconmis", "enconmiscs",
             "cadr", "copr", "imke", "enck", "lnk", "Jnot",
+            "Opur", "hostlers", "infields", "reputing",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1179,6 +1190,33 @@ class TestDetector(unittest.TestCase):
                 self.det.suggest_minor_typo(
                     string_to_keystrokes(safe_eg, "us"), "us", open_single_quote=False, enter_graze_apos=True
                 )
+            )
+
+        # Hebrew 'במאת' -> 'באמת' on clause-end (Enter or punctuation) & non-complement lookahead,
+        # while keeping construct phrases ('במאת האחוזים', 'במאת השנים', 'במאת אלף', 'במאת ה-20') untouched
+        self.assertIsNone(
+            self.det.suggest_minor_typo(string_to_keystrokes("במאת", "il"), "il", clause_end=False)
+        )
+        res_bm_ent = self.det.suggest_minor_typo(string_to_keystrokes("במאת", "il"), "il", clause_end=True)
+        self.assertIsNotNone(res_bm_ent)
+        self.assertEqual(res_bm_ent.to_text, "באמת")
+        for s_bm, exp_bm in [("במאת.", "באמת."), ("במאת,", "באמת,"), ("במאת?", "באמת?"), ("במאת!", "באמת!")]:
+            res_bmp = self.det.suggest_minor_typo(string_to_keystrokes(s_bm, "il"), "il")
+            self.assertIsNotNone(res_bmp, f"Expected clause-end fix for {s_bm!r}")
+            self.assertEqual(res_bmp.to_text, exp_bm)
+        for next_fix in ("לא", "אני", "שזה", "כן", "אין", "צריך", "חושב"):
+            res_bmc = self.det.suggest_context_typo(
+                string_to_keystrokes("במאת", "il"), string_to_keystrokes(next_fix, "il"), "il"
+            )
+            self.assertIsNotNone(res_bmc, f"Expected lookahead fix for 'במאת {next_fix}'")
+            self.assertEqual(res_bmc[0].to_text, f"באמת {next_fix}")
+            self.assertTrue(res_bmc[1])
+        for next_safe in ("האחוזים", "אחוזים", "אחוז", "השנים", "אלף", "מיליון", "שקל", "שקלים", "המאה", "ה-20"):
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes("במאת", "il"), string_to_keystrokes(next_safe, "il"), "il"
+                ),
+                f"False positive on 'במאת {next_safe}'",
             )
 
         # Elongated / expressively stretched wrong-layout words ('xcccv' -> 'סבבבה', 'טקדדדד' -> 'yessss')

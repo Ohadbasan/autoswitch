@@ -1594,6 +1594,8 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("ehre with this conveiton", "here with this convention "),
             ("head ci is jnot green", "head ci is not green "),
             ("qr code to sacn", "qr code to scan "),
+            ("did we get opur tech", "did we get our tech "),
+            ("move it to cluodfalre?", "move it to cloudflare?"),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1628,6 +1630,8 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("enterpuenrer", "entrepreneur"),
             ("jnot", "not"),
             ("sacn", "scan"),
+            ("opur", "our"),
+            ("jaavscirpt", "javascript"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))
@@ -1643,12 +1647,27 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertFalse(dm_myt._try_idle_correction(now=dm_myt._last_key_time + 0.40))
         self.assertEqual(d_myt.text, "myt")
 
-        # Hebrew end-to-end: 'זה גם מתקןם' -> 'זה גם מתקן ', 'אני ראוה שהמצב' -> 'אני רואה שהמצב '
+        # Hebrew end-to-end: 'זה גם מתקןם' -> 'זה גם מתקן ', 'אני ראוה שהמצב' -> 'אני רואה שהמצב ',
+        # 'ואין צוךר במאת<Enter>' -> 'ואין צורך באמת\n', 'במאת לא ' -> 'באמת לא ',
+        # while 'במאת האחוזים ' stays untouched.
         d_he, dm_he = self._make_daemon("il")
         for w in ["זה", "גם", "מתקןם", "אני", "ראוה", "שהמצב"]:
             dm_he.process_events(_tap_keystrokes(d_he, string_to_keystrokes(w, "il"), trailing_space=True))
         self.assertEqual(d_he.text, "זה גם מתקן אני רואה שהמצב ")
         self.assertEqual(d_he.layout, "il")
+
+        d_bm, dm_bm = self._make_daemon("il")
+        evs_bm = _tap_keystrokes(d_bm, string_to_keystrokes("ואין", "il"), trailing_space=True)
+        evs_bm += _tap_keystrokes(d_bm, string_to_keystrokes("צוךר", "il"), trailing_space=True)
+        evs_bm += _tap_keystrokes(d_bm, string_to_keystrokes("במאת", "il"), trailing_space=False)
+        evs_bm += [d_bm.physical_event(KEY_ENTER, 1), d_bm.physical_event(KEY_ENTER, 0)]
+        evs_bm += _tap_keystrokes(d_bm, string_to_keystrokes("במאת", "il"), trailing_space=True)
+        evs_bm += _tap_keystrokes(d_bm, string_to_keystrokes("לא", "il"), trailing_space=True)
+        evs_bm += _tap_keystrokes(d_bm, string_to_keystrokes("במאת", "il"), trailing_space=True)
+        evs_bm += _tap_keystrokes(d_bm, string_to_keystrokes("האחוזים", "il"), trailing_space=True)
+        dm_bm.process_events(evs_bm)
+        self.assertEqual(d_bm.text, "ואין צורך באמת\nבאמת לא במאת האחוזים ")
+        self.assertEqual(d_bm.layout, "il")
 
         # Elongated wrong-layout word with back-correction: 'tv xcccv ' -> 'אה סבבבה '
         d_el, dm_el = self._make_daemon("us")
