@@ -1735,6 +1735,24 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(d_hd.text, "כמו that ")
         self.assertEqual(d_hd.layout, "us")
 
+        # Hebrew laughter 'jj tuehh' -> 'חח אוקיי' via mid-word back-correction, while standalone
+        # 'jj ' stays 'jj ' (Jujutsu CLI / Vim) and emoji shortcodes (':shru<Enter>') never switch to ':דירו'.
+        d_jj, dm_jj = self._make_daemon("us")
+        dm_jj.process_events(
+            _tap_keystrokes(d_jj, string_to_keystrokes("jj", "us"), trailing_space=True)
+            + _tap_keystrokes(d_jj, string_to_keystrokes("tuehh", "us"), trailing_space=False)
+        )
+        self.assertEqual(d_jj.text, "חח אוקיי")
+        self.assertEqual(d_jj.layout, "il")
+
+        d_em, dm_em = self._make_daemon("us")
+        evs_em = _tap_keystrokes(d_em, string_to_keystrokes("won't", "us"), trailing_space=True)
+        evs_em += _tap_keystrokes(d_em, string_to_keystrokes(":shru", "us"), trailing_space=False)
+        evs_em += [d_em.physical_event(KEY_ENTER, 1), d_em.physical_event(KEY_ENTER, 0)]
+        dm_em.process_events(evs_em)
+        self.assertEqual(d_em.text, "won't :shru\n")
+        self.assertEqual(d_em.layout, "us")
+
         # Elongated wrong-layout word with back-correction: 'tv xcccv ' -> 'אה סבבבה '
         d_el, dm_el = self._make_daemon("us")
         dm_el.process_events(

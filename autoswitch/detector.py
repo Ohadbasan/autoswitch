@@ -1164,6 +1164,10 @@ class LanguageDetector:
             return None
         if eval_current_text.startswith("-"):
             return None
+        # Leading ':' in US layout is an emoji shortcode (':shru', ':smile:'), Vim command (':wq'),
+        # CSS pseudo-class (':hover'), or symbol — never wrong-layout Hebrew prose.
+        if current_layout == "us" and current_text.startswith(":"):
+            return None
         if current_text.lower() in self.ignore_words or eval_current_text.lower() in self.ignore_words:
             return None
         if current_layout == "us" and _is_camel_case(eval_current_text):
@@ -1417,6 +1421,8 @@ class LanguageDetector:
             if not text:
                 return None
             if any(c in NON_PROSE_CHARS for c in text) or text.startswith("-"):
+                return None
+            if current_layout == "us" and text.startswith(":"):
                 return None
             if text.lower() in self.ignore_words:
                 return None
@@ -1755,8 +1761,18 @@ class LanguageDetector:
             return None
         if any(c in NON_PROSE_CHARS for c in cur_text) or cur_text.startswith("-"):
             return None
+        if from_layout == "us" and cur_text.startswith(":"):
+            return None
         if cur_text.lower() in self.ignore_words:
             return None
+
+        # Hebrew laughter 'חח', 'חחח', 'חחחח'... typed while stuck in US layout ('jj', 'jjj'...)
+        # immediately before a Hebrew word (e.g. 'jj tuehh' -> 'חח אוקיי'). Only matches lowercase
+        # 'j'+ so capitalized initials ('JJ') and standalone 'jj' (Jujutsu CLI / Vim) stay untouched.
+        if from_layout == "us" and to_layout == "il":
+            cur_laugh = cur_text.rstrip(".,!?")
+            if len(cur_laugh) >= 2 and all(c == "j" for c in cur_laugh):
+                return list(keys)
 
         cur_sc = self.score_candidate(cur_text, from_layout)
         tgt_sc = self.score_candidate(tgt_text, to_layout)
@@ -1862,6 +1878,8 @@ class LanguageDetector:
         if len(keys) > 28:
             return None
         if any(c in NON_PROSE_CHARS for c in word) or word.startswith("-"):
+            return None
+        if layout == "us" and word.startswith(":"):
             return None
 
         lang = LAYOUT_TO_LANG[layout]
@@ -4528,6 +4546,8 @@ class LanguageDetector:
         if not word:
             return None
         if any(c in NON_PROSE_CHARS for c in word) or word.startswith("-"):
+            return None
+        if layout == "us" and word.startswith(":"):
             return None
         if layout == "us" and (_is_camel_case(word) or word.isupper()):
             return None

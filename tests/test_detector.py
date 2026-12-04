@@ -134,6 +134,7 @@ class TestDetector(unittest.TestCase):
             "myVar", "getElementById", "snake_case", "user@host.com",
             "-rf", "--help", "src/main.py", "file.py", "v2", "mp4", "utf8",
             "HTTP", "JSON", "README", "asdfgh", "qwerty", "foo", "bar",
+            "jj", ":shru", ":smile", ":hover", ":wq",
         ]
         for word in keep_us:
             dec = self._detect_raw(word, "us")
@@ -163,6 +164,9 @@ class TestDetector(unittest.TestCase):
             ("דם", "il", "us"),    # so
             ("אם", "il", "us"),    # to
             ("חדוא", "il", "us"),  # jsut -> just (wrong-layout + 1-edit swap typo)
+            ("jj", "us", "il"),    # חח (Hebrew laughter before a Hebrew word)
+            ("jjj", "us", "il"),   # חחח
+            ("jjjj", "us", "il"),  # חחחח
         ]
         for word, frm, to in should_back:
             keys = string_to_keystrokes(word, frm)
@@ -186,6 +190,8 @@ class TestDetector(unittest.TestCase):
             ("hello", "us", "il"),
             ("play", "us", "il"),
             ("too", "us", "il"),
+            ("JJ", "us", "il"),       # capitalized initials must NOT back-correct to חח
+            (":shru", "us", "il"),    # emoji shortcode prefix must NOT back-correct
         ]
         for word, frm, to in should_not_back:
             keys = string_to_keystrokes(word, frm)
@@ -1160,7 +1166,7 @@ class TestDetector(unittest.TestCase):
             "Fitler", "decnet", "arised", "wont", "dont", "cant", "cantt",
             "Whyu", "savvies", "usr/bin", "src/vemuies", "etc/hosts", "a/b", "w/o", "permfremrs/",
             "gooood", "woooow", "pleeease", "reeeally", "yessss", "yeeessss", "hmmmm",
-            "blankest", "Mistrake",
+            "blankest", "Mistrake", ":shru", ":smil", ":thumbsup", ":wq",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
