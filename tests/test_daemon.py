@@ -1596,6 +1596,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("qr code to sacn", "qr code to scan "),
             ("did we get opur tech", "did we get our tech "),
             ("move it to cluodfalre?", "move it to cloudflare?"),
+            ("not really menaingulf", "not really meaningful "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1651,9 +1652,9 @@ class TestDaemonPassthrough(unittest.TestCase):
         # 'ואין צוךר במאת<Enter>' -> 'ואין צורך באמת\n', 'במאת לא ' -> 'באמת לא ',
         # while 'במאת האחוזים ' stays untouched.
         d_he, dm_he = self._make_daemon("il")
-        for w in ["זה", "גם", "מתקןם", "אני", "ראוה", "שהמצב"]:
+        for w in ["זה", "גם", "מתקןם", "אני", "ראוה", "שהמצב", "שאת", "תכעסבי"]:
             dm_he.process_events(_tap_keystrokes(d_he, string_to_keystrokes(w, "il"), trailing_space=True))
-        self.assertEqual(d_he.text, "זה גם מתקן אני רואה שהמצב ")
+        self.assertEqual(d_he.text, "זה גם מתקן אני רואה שהמצב שאת תכעסי ")
         self.assertEqual(d_he.layout, "il")
 
         d_bm, dm_bm = self._make_daemon("il")

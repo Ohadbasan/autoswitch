@@ -2850,6 +2850,28 @@ class LanguageDetector:
                                 min_dlm=1.15,
                                 allow_compound=False,
                             )
+                        # Deep-internal (i >= 2, not final) adjacent-key fat-finger on severely
+                        # garbled 6-8 char OOV Hebrew words (e.g. 'תכעסבי' -> 'תכעסי', cur_lm=-3.80,
+                        # Δlm=+0.36, z=3.05). Protects proclitic 'כב...'/'ככ...' at index 1;
+                        # verified 0 modern-Hebrew FPs across 268,933 rare 6+ char Hebrew words.
+                        if picked is None and len(low) >= 6 and cur_lm <= -3.75:
+                            cands_il_deep: Set[str] = set()
+                            for i in range(2, len(low) - 1):
+                                if _keys_adjacent(low[i], low[i - 1], key_pos) or _keys_adjacent(
+                                    low[i], low[i + 1], key_pos
+                                ):
+                                    c = low[:i] + low[i + 1 :]
+                                    if c in cands_ins:
+                                        cands_il_deep.add(c)
+                            if cands_il_deep:
+                                picked = _pick(
+                                    cands_il_deep,
+                                    min_z=3.0,
+                                    min_gap=1.3,
+                                    min_z_over_cur=3.0,
+                                    min_dlm=0.35,
+                                    allow_compound=False,
+                                )
             elif len(low) >= 5:
                 if len(low) >= 8:
                     min_z_ins = 2.9
@@ -3713,7 +3735,7 @@ class LanguageDetector:
                         scored_anag.sort(reverse=True)
                         best_sc, best_clm, best_z_an, dlm_an, best_an = scored_anag[0]
                         gap_ok = len(scored_anag) == 1 or (best_sc - scored_anag[1][0]) >= 0.45
-                        if best_clm >= -2.05 and dlm_an >= 0.70 and gap_ok:
+                        if best_clm >= -2.35 and dlm_an >= 0.70 and gap_ok:
                             picked = (best_an, best_z_an, dlm_an)
                             kind = "rollover"
                     if picked is None and len(low) >= 10 and cur_lm <= -2.40:

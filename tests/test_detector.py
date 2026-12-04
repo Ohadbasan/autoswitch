@@ -1034,6 +1034,7 @@ class TestDetector(unittest.TestCase):
             ("jaavscirpt", "javascript"),
             ("tyepscirpt", "typescript"),
             ("kuebrneets", "kubernetes"),
+            ("menaingulf", "meaningful"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1193,7 +1194,16 @@ class TestDetector(unittest.TestCase):
             )
 
         # Hebrew 'במאת' -> 'באמת' on clause-end (Enter or punctuation) & non-complement lookahead,
-        # while keeping construct phrases ('במאת האחוזים', 'במאת השנים', 'במאת אלף', 'במאת ה-20') untouched
+        # while keeping construct phrases ('במאת האחוזים', 'במאת השנים', 'במאת אלף', 'במאת ה-20') untouched,
+        # plus deep-internal Hebrew adjacent-key fat-finger ('תכעסבי' -> 'תכעסי', protecting 'כבמקרה'/'ככלבלב')
+        res_tk = self.det.suggest_minor_typo(string_to_keystrokes("תכעסבי", "il"), "il")
+        self.assertIsNotNone(res_tk)
+        self.assertEqual(res_tk.to_text, "תכעסי")
+        for safe_he_ins in ("כבמקרה", "ככלבלב", "הוטרגת"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_he_ins, "il"), "il"),
+                f"False positive on {safe_he_ins!r}",
+            )
         self.assertIsNone(
             self.det.suggest_minor_typo(string_to_keystrokes("במאת", "il"), "il", clause_end=False)
         )
