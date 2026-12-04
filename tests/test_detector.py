@@ -1059,6 +1059,11 @@ class TestDetector(unittest.TestCase):
             ("suggggeestions", "suggestions"),
             ("commmmments", "comments"),
             ("probbbaably", "probably"),
+            ("mistrake", "mistake"),
+            ("mistrake)", "mistake)"),
+            ("artricle", "article"),
+            ("systerms", "systems"),
+            ("centrury", "century"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1147,6 +1152,7 @@ class TestDetector(unittest.TestCase):
             "Fitler", "decnet", "arised", "wont", "dont", "cant", "cantt",
             "Whyu", "savvies", "usr/bin", "src/vemuies", "etc/hosts", "a/b", "w/o", "permfremrs/",
             "gooood", "woooow", "pleeease", "reeeally", "yessss", "yeeessss", "hmmmm",
+            "blankest", "Mistrake",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),

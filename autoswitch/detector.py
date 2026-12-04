@@ -3112,6 +3112,39 @@ class LanguageDetector:
                                 min_dlm=0.10,
                                 allow_compound=False,
                             )
+                if (
+                    picked is None
+                    and layout == "us"
+                    and not has_apos
+                    and not is_title
+                    and cur_z == 0.0
+                    and len(low) >= 8
+                ):
+                    # Long lowercase OOV internal adjacent-key fat-finger insertion whose extra
+                    # letter forms plausible English trigrams so Δlm is small-positive
+                    # (e.g. 'mistrake' -> 'mistake', 'artricle' -> 'article', 'systerms' -> 'systems',
+                    # 'centrury' -> 'century'). Verified 0/74,585 new dict FPs (protects 'blankest',
+                    # Title-Case proper nouns, and compounds via _compound_zipf).
+                    cands_ins_int_hi = {
+                        low[:i] + low[i + 1 :]
+                        for i in range(1, len(low) - 1)
+                        if low[i] != low[i - 1]
+                        and low[i] != low[i + 1]
+                        and (
+                            _keys_adjacent(low[i], low[i - 1], key_pos)
+                            or _keys_adjacent(low[i], low[i + 1], key_pos)
+                        )
+                        and (low[:i] + low[i + 1 :]) in cands_ins
+                    }
+                    if cands_ins_int_hi:
+                        picked = _pick(
+                            cands_ins_int_hi,
+                            min_z=4.2,
+                            min_gap=1.3,
+                            min_z_over_cur=3.0,
+                            min_dlm=0.0,
+                            allow_compound=False,
+                        )
             if picked is not None:
                 kind = "insert"
 

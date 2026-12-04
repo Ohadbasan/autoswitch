@@ -1609,6 +1609,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("as you se fit.", "as you see fit. "),
             ("what's our status/nexxt step", "what's our status/next step "),
             ("is it possible that suggggeestions", "is it possible that suggestions "),
+            ("choices made by mistrake)", "choices made by mistake) "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1652,6 +1653,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("status/nexxt", "status/next"),
             ("performers/vemuies", "performers/venues"),
             ("suggggeestions", "suggestions"),
+            ("mistrake)", "mistake)"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))
