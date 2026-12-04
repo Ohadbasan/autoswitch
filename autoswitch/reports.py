@@ -234,12 +234,75 @@ class FlightRecorder:
         }
 
 
+def _recent_phrase_preview(
+    decisions: List[Dict[str, Any]],
+    state: Dict[str, Any],
+    current_layout: Optional[str],
+    max_words: int = 8,
+    max_chars: int = 64,
+) -> str:
+    """Reconstruct a concise preview of the recent typed phrase from captured decisions + active buffer."""
+    words: List[str] = []
+    prev_kind = ""
+    for dec in decisions:
+        kind = str(dec.get("kind", ""))
+        if kind in ("shortcut_switch", "double_space_fix", "hebrew_comma", "typo_undo"):
+            continue
+        extra = dec.get("extra") or {}
+        ft = str(dec.get("from_text") or "").strip()
+        tt = str(dec.get("to_text") or "").strip()
+        tok = tt or ft
+        if not tok:
+            continue
+        if kind == "keep" and prev_kind in ("mid_word_switch", "idle_typo_fix", "idle_switch") and words:
+            if tok == words[-1] or tok.startswith(words[-1]):
+                words[-1] = tok
+                prev_kind = kind
+                continue
+        if extra.get("replaced_prev_word") and words:
+            words.pop()
+        elif kind in ("switch", "mid_word_switch", "seq_switch") and " " in ft and words:
+            ft_parts = ft.split()
+            n_back = len(ft_parts) - 1
+            if n_back > 0 and len(words) >= n_back and words[-n_back:] == ft_parts[:n_back]:
+                del words[-n_back:]
+        words.extend(tok.split())
+        prev_kind = kind
+
+    buf_rendered = state.get("word_buf_rendered") or {}
+    buf_txt = ""
+    if current_layout and buf_rendered.get(current_layout):
+        buf_txt = str(buf_rendered[current_layout]).strip()
+    elif buf_rendered:
+        buf_txt = str(next(iter(buf_rendered.values()))).strip()
+    if buf_txt:
+        if prev_kind in ("mid_word_switch", "idle_typo_fix", "idle_switch") and words and buf_txt.startswith(words[-1]):
+            words[-1] = buf_txt
+        else:
+            words.append(buf_txt)
+
+    if not words:
+        return ""
+    clipped = len(words) > max_words
+    tail = words[-max_words:]
+    joined = " ".join(tail)
+    while len(joined) > max_chars and len(tail) > 1:
+        tail = tail[1:]
+        clipped = True
+        joined = " ".join(tail)
+    if len(joined) > max_chars:
+        joined = joined[-(max_chars - 1) :]
+        clipped = True
+    return ("…" + joined) if clipped else joined
+
+
 def _build_summary(
     decisions: List[Dict[str, Any]],
     state: Dict[str, Any],
     current_layout: Optional[str],
 ) -> str:
-    # Prefer the most recent action/decision (switch, typo, keep, etc.)
+    phrase = _recent_phrase_preview(decisions, state, current_layout)
+    # Prefer the most recent action/decision (switch, typo, keep, etc.) alongside recent phrase context
     if decisions:
         last = decisions[-1]
         kind = last["kind"]
@@ -259,9 +322,15 @@ def _build_summary(
             "shortcut_switch",
         ):
             arrow = f"{fl}->{tl}" if fl != tl else fl
+            if phrase and phrase != tt:
+                return f'[{arrow}] "{phrase}" ({ft!r} -> {tt!r})'
             return f"[{arrow}] {ft!r} -> {tt!r} ({kind}: {reason})"
         if kind == "keep":
+            if phrase and phrase != ft:
+                return f'[{fl}] "{phrase}"'
             return f"[{fl}] kept {ft!r}"
+        if phrase:
+            return f'[{fl}] "{phrase}" ({kind}: {reason})'
         return f"[{fl}] {kind}: {ft!r} ({reason})"
 
     buf_rendered = state.get("word_buf_rendered") or {}

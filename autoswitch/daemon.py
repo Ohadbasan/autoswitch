@@ -2131,8 +2131,10 @@ class AutoSwitchDaemon:
             strip_trailing_key=strip_trailing_key,
         )
         saved = append_report(snapshot, path=self._reports_path)
+        n_dec = len(saved.get("decisions") or [])
+        n_ev = len(saved.get("events") or [])
         log.info("Captured issue report #%s (%s): %s", saved["id"], source, saved["summary"])
-        self._notify(f"Saved issue #{saved['id']}: {saved['summary']}")
+        self._notify(f"Saved issue #{saved['id']} ({n_dec} dec, {n_ev} ev): {saved['summary']}")
         return saved
 
     def _track_double_tap_state(

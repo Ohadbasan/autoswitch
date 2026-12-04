@@ -106,6 +106,9 @@ class TestIssueReporting(unittest.TestCase):
             self.assertIn("us", keep_dec["scores"])
             self.assertIn("il", keep_dec["scores"])
 
+            # Summary should show the recent multi-word phrase, not just a single word
+            self.assertIn("hello שלום", rep["summary"])
+
             # Report file should be private (0o600) on POSIX systems
             if os.name == "posix":
                 mode = stat.S_IMODE(os.stat(rpath).st_mode)
