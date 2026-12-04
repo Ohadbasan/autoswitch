@@ -1667,6 +1667,32 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertFalse(dm_myt._try_idle_correction(now=dm_myt._last_key_time + 0.40))
         self.assertEqual(d_myt.text, "myt")
 
+        # Kernel auto-repeat (val == 2) in pass-through mode must poison the current word so
+        # autoswitch NEVER miscounts Backspaces and eats the preceding word ('that ' -> 'th').
+        d_rep, dm_rep = self._make_daemon("us")
+        evs_rep = []
+        for w in ("is", "it", "possible", "that"):
+            evs_rep += _tap_keystrokes(d_rep, string_to_keystrokes(w, "us"), trailing_space=True)
+        for ch in "sug":
+            ks_r = string_to_keystrokes(ch, "us")[0]
+            evs_rep += [d_rep.physical_event(ks_r.code, 1), d_rep.physical_event(ks_r.code, 0)]
+        ks_g = string_to_keystrokes("g", "us")[0]
+        evs_rep += [
+            d_rep.physical_event(ks_g.code, 1),
+            d_rep.physical_event(ks_g.code, 2),
+            d_rep.physical_event(ks_g.code, 2),
+            d_rep.physical_event(ks_g.code, 0),
+        ]
+        for ch in "estions":
+            ks_r = string_to_keystrokes(ch, "us")[0]
+            evs_rep += [d_rep.physical_event(ks_r.code, 1), d_rep.physical_event(ks_r.code, 0)]
+        evs_rep += [d_rep.physical_event(KEY_SPACE, 1), d_rep.physical_event(KEY_SPACE, 0)]
+        # Next word after Space must recover and auto-fix normally
+        evs_rep += _tap_keystrokes(d_rep, string_to_keystrokes("fitler", "us"), trailing_space=True)
+        dm_rep.process_events(evs_rep)
+        self.assertEqual(d_rep.text, "is it possible that suggestions filter ")
+        self.assertEqual(d_rep.layout, "us")
+
         # Hebrew end-to-end: 'זה גם מתקןם' -> 'זה גם מתקן ', 'אני ראוה שהמצב' -> 'אני רואה שהמצב ',
         # 'ואין צוךר במאת<Enter>' -> 'ואין צורך באמת\n', 'במאת לא ' -> 'באמת לא ',
         # while 'במאת האחוזים ' stays untouched.

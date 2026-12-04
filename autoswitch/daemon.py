@@ -2383,6 +2383,19 @@ class AutoSwitchDaemon:
                 self._poison_bs_count = 0
                 self._poison_saw_char = False
                 return
+            if val == 2 and self._passthrough:
+                # Wayland/Mutter drives its own key-repeat rate independently of kernel val==2
+                # events (which forward_raw ignores), so we can no longer know the exact on-screen
+                # character count; poison until the next word boundary to prevent miscounted deletes.
+                self._word_buf.clear()
+                self._word_mid_switched = False
+                self._word_chain.clear()
+                self._buf_poisoned = True
+                self._poison_saw_char = False
+                self._poison_bs_count += 2
+                self._last_bs_time = time.monotonic()
+                self._cursor_edited_at = self._last_bs_time
+                return
             if self._word_buf:
                 self._word_buf.pop()
                 if not self._word_buf:
@@ -2497,6 +2510,19 @@ class AutoSwitchDaemon:
             elif val == 1:
                 self._single_space_at = 0.0
                 self._post_punct_at = 0.0
+
+            if val == 2 and self._passthrough:
+                # Wayland/Mutter drives software key-repeat on its own timer while forward_raw()
+                # ignores kernel val==2 events; appending val==2 to _word_buf would desync
+                # len(_word_buf) from the characters on screen and over-delete previous words.
+                self._forward(code, val)
+                self._word_buf.clear()
+                self._word_mid_switched = False
+                self._word_chain.clear()
+                self._last_completed = None
+                self._buf_poisoned = True
+                self._poison_saw_char = True
+                return
 
             if not self._buf_poisoned and len(self._word_buf) < 48:
                 if (
