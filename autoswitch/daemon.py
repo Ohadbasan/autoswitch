@@ -839,7 +839,7 @@ class AutoSwitchDaemon:
             # - Final-2-char swap on a 4+ char word into a top-frequency target (Zipf >= 5.0) that is
             #   not a prefix of any attested word down to Zipf ~2.0 (e.g. 'רוהצ' -> 'רוצה', 'wiht' -> 'with').
             closed_punct = rendered[-1] in '.,!?;:)]}"\''
-            min_idle_z = 3.8 if len(rendered) <= 6 else 3.5
+            min_idle_z = 3.8 if len(rendered) <= 6 else (3.5 if len(rendered) <= 8 else 3.0)
             final_char_ok = bool(typo.to_text) and (
                 typo.to_text[-1].lower() == rendered[-1].lower()
                 or (

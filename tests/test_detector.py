@@ -1115,6 +1115,38 @@ class TestDetector(unittest.TestCase):
             ("oen", "one"),
             ("egt", "get"),
             ("uor", "our"),
+            ("wrk", "work"),
+            ("bck", "back"),
+            ("tke", "take"),
+            ("evn", "even"),
+            ("ony", "only"),
+            ("wih", "with"),
+            ("wht", "what"),
+            ("whn", "when"),
+            ("geting", "getting"),
+            ("loking", "looking"),
+            ("suport", "support"),
+            ("posible", "possible"),
+            ("sitll", "still"),
+            ("abotu", "about"),
+            ("whcih", "which"),
+            ("woudl", "would"),
+            ("fisrt", "first"),
+            ("wolrd", "world"),
+            ("disconnctes", "disconnects"),
+            ("usernam,e", "username"),
+            ("uisernmam,e", "username"),
+            ("m,alfucntion", "malfunction"),
+            ("exmpl,ae", "example"),
+            ("thje", "the"),
+            ("trhe", "the"),
+            ("ansd", "and"),
+            ("fotr", "for"),
+            ("thse", "these"),
+            ("deksotp", "desktop"),
+            ("porbelm", "problem"),
+            ("wroknig", "working"),
+            ("tsetnig", "testing"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1237,6 +1269,9 @@ class TestDetector(unittest.TestCase):
             "inband", "canbus", "webable", "webonly", "outbox", "onboard", "forbid",
             "Shevat", "Indianan", "wth", "tht", "frm", "sababa", "shabbat", "bebop",
             "id'd", "ID'd", "bill's", "suer", "exampection", "tis", "Tis", "TIS", "Eys", "EYS",
+            "WRK", "Wrk", "Ony", "ONY", "Thm", "THM", "Valey", "Sitll", "Balck", "sepak",
+            "sueraneme", "Thje", "omne", "yoku", "bhut",
+            "mask,img", "val,idx", "k,means", "m,step", "l,value", "yaml,toml",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1309,6 +1344,41 @@ class TestDetector(unittest.TestCase):
                     string_to_keystrokes(prev_safe, "us"), string_to_keystrokes(cur_safe, "us"), "us"
                 ),
                 f"False positive context typo on {prev_safe!r} {cur_safe!r}",
+            )
+        # Strictly singular determiner + rolled-over possessive 'Xs'' -> "X's"
+        # (protects complementizer 'that' + plural possessive and singular -s nouns).
+        for prev_poss, cur_poss, exp_poss in (
+            ("this", "accounts'", "account's"),
+            ("a", "friends'", "friend's"),
+            ("an", "accounts'", "account's"),
+            ("each", "users'", "user's"),
+            ("every", "customers'", "customer's"),
+            ("one", "teams'", "team's"),
+            ("another", "phones'", "phone's"),
+        ):
+            res_poss = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_poss, "us"), string_to_keystrokes(cur_poss, "us"), "us"
+            )
+            self.assertIsNotNone(res_poss, f"Expected '{prev_poss} {cur_poss}' -> {exp_poss!r}")
+            self.assertEqual(res_poss[0].to_text, exp_poss)
+            self.assertFalse(res_poss[1])
+        for prev_safe, cur_safe in (
+            ("that", "accounts'"),
+            ("that", "users'"),
+            ("the", "accounts'"),
+            ("a", "boss'"),
+            ("this", "status'"),
+            ("this", "news'"),
+            ("a", "class'"),
+            ("a", "lens'"),
+            ("this", "virus'"),
+            ("this", "'accounts'"),
+        ):
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_safe, "us"), string_to_keystrokes(cur_safe, "us"), "us"
+                ),
+                f"False positive singular possessive fix on {prev_safe!r} {cur_safe!r}",
             )
         self.assertFalse(self.det.is_deep_prefix(string_to_keystrokes("רוהצ", "il"), "il"))
         for deep_pre, lay in [("מיינ", "il"), ("האתמ", "il"), ("לדרב", "il"), ("shti", "us"), ("veyr", "us")]:

@@ -1624,6 +1624,15 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("notifications in tis flow", "notifications in this flow "),
             ("really easy t odo", "really easy to do "),
             ("eys", "yes "),
+            ("linkedin didn't wrk", "linkedin didn't work "),
+            ("but i ony have", "but i only have "),
+            ("spybot and geting", "spybot and getting "),
+            ("the sim is sitll active", "the sim is still active "),
+            ("account disconnctes somehow", "account disconnects somehow "),
+            ("just this accounts' vm", "just this account's vm "),
+            ("just put my uisernmam,e", "just put my username "),
+            ("in thje profile)", "in the profile) "),
+            ("i thought on deksotp maybe", "i thought on desktop maybe "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1672,6 +1681,11 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("liek", "like"),
             ("heandle", "handle"),
             ("il'll", "i'll"),
+            ("malfucntion", "malfunction"),
+            ("uisernmam,e", "username"),
+            ("sitll", "still"),
+            ("thje", "the"),
+            ("deksotp", "desktop"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))
