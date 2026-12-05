@@ -28,33 +28,43 @@ from .input_io import RawKeyEvent
 from .keycodes import (
     ALT_KEYS,
     CTRL_KEYS,
+    DIGIT_KEYS,
     KEY_A,
     KEY_APOSTROPHE,
+    KEY_BACKSLASH,
     KEY_BACKSPACE,
     KEY_C,
     KEY_COMMA,
     KEY_DELETE,
+    KEY_DOT,
     KEY_DOWN,
     KEY_E,
     KEY_END,
+    KEY_EQUAL,
     KEY_F,
+    KEY_GRAVE,
     KEY_HOME,
     KEY_L,
     KEY_LEFT,
+    KEY_LEFTBRACE,
     KEY_LEFTCTRL,
     KEY_LEFTSHIFT,
     KEY_MINUS,
     KEY_PAUSE,
     KEY_RIGHT,
     KEY_RIGHTALT,
+    KEY_RIGHTBRACE,
     KEY_RIGHTCTRL,
     KEY_RIGHTSHIFT,
     KEY_SCROLLLOCK,
+    KEY_SEMICOLON,
+    KEY_SLASH,
     KEY_SPACE,
     KEY_UP,
     KEY_V,
     KEY_Y,
     KEY_Z,
+    LAYOUTS,
     META_KEYS,
     MOUSE_BUTTONS,
     NON_SHIFT_MODIFIERS,
@@ -75,6 +85,23 @@ from .reports import FlightRecorder, append_report
 from .tray import BaseTray, TrayController, create_tray
 
 log = logging.getLogger("autoswitch")
+
+# Non-letter symbol/digit keys eligible for hardware-timed late-Shift rollover recovery
+# (e.g. pressing KEY_0 6ms before RightShift when closing a parenthesis: 'issue0' -> 'issue)').
+_LATE_SHIFT_SYMBOL_KEYS = frozenset(DIGIT_KEYS) | frozenset({
+    KEY_MINUS,
+    KEY_EQUAL,
+    KEY_LEFTBRACE,
+    KEY_RIGHTBRACE,
+    KEY_SEMICOLON,
+    KEY_APOSTROPHE,
+    KEY_GRAVE,
+    KEY_BACKSLASH,
+    KEY_COMMA,
+    KEY_DOT,
+    KEY_SLASH,
+})
+_LATE_SHIFT_WINDOW_S = 0.045
 
 # Closed grammatical class of Hebrew proclitic prefixes ('משה וכלב') that attach via '-'
 # to foreign/English words (e.g. 'ש-worker', 'ב-github', 'ה-backend', 'שה-server').
@@ -218,6 +245,8 @@ class AutoSwitchDaemon:
         self._last_key_time = 0.0
         self._last_printable_ts = 0.0
         self._just_selected_all = False
+        self._last_unshifted_sym: Optional[Tuple[int, float]] = None
+        self._late_shift_armed: Optional[Tuple[int, float, float]] = None
 
         # Customizable keyboard toggle & issue-capture hotkey state
         self._toggle_hk = _DoubleTapState()
@@ -317,6 +346,8 @@ class AutoSwitchDaemon:
         self._poison_bs_count = 0
         self._poison_saw_char = False
         self._just_selected_all = False
+        self._last_unshifted_sym = None
+        self._late_shift_armed = None
         if clear_history:
             self._last_completed = None
             self._word_chain.clear()
@@ -462,6 +493,53 @@ class AutoSwitchDaemon:
             time.sleep(settle_s)
         self.vkbd.send_backspaces(delete_count)
         self.vkbd.replay_keystrokes(new_keys)
+        return True
+
+    def _maybe_apply_late_shift_symbol(self, now_ts: float) -> bool:
+        """Fix an inverted Shift+symbol chord in pass-through mode when the symbol key
+        landed <= 45ms before Shift while still held, and Shift was released unused."""
+        armed = self._late_shift_armed
+        self._late_shift_armed = None
+        if armed is None:
+            return False
+        sym_code, sym_ts, dt_s = armed
+        if (
+            not self._passthrough
+            or not self.enabled
+            or not self.config.minor_typo_correction
+            or self._held_mods
+            or self._held_shift
+            or sym_code in self._held_keys
+            or self.monitor.is_capslock_on()
+        ):
+            return False
+        if self._repeat_delay_s > 0.0 and (now_ts - sym_ts) >= self._repeat_delay_s:
+            return False
+        cur_layout = self.layout_mgr.get_current_layout() or self._last_observed_layout or "us"
+        pair = LAYOUTS.get(cur_layout, {}).get(sym_code)
+        if pair is None or pair[0].isalpha() or pair[1].isalpha() or pair[0] == pair[1]:
+            return False
+        ok = self._perform_idle_typo_replace_passthrough(1, [KeyStroke(sym_code, True)])
+        if not ok:
+            return False
+        if self._word_buf and self._word_buf[-1] == KeyStroke(sym_code, False):
+            self._word_buf[-1] = KeyStroke(sym_code, True)
+        log.info(
+            "Late-shift symbol fix [%s] (dt=%.0fms): %r -> %r",
+            cur_layout,
+            dt_s * 1000.0,
+            pair[0],
+            pair[1],
+        )
+        self._flight_recorder.record_decision(
+            "typo_fix",
+            cur_layout,
+            cur_layout,
+            pair[0],
+            pair[1],
+            f"typo:late-shift(dt:{dt_s * 1000.0:.0f}ms)",
+            word_keys=list(self._word_buf),
+        )
         return True
 
     def _perform_typo_replace_passive(
@@ -2321,14 +2399,57 @@ class AutoSwitchDaemon:
                 self._clear_buffer(clear_history=True)
             return
 
-        # Shift keys: always forward, track customizable double-tap hotkey if configured
+        # Shift keys: always forward, track late-Shift symbol rollover & double-tap hotkey
         if code in SHIFT_KEYS:
             self._forward(code, val)
-            self._track_double_tap_hotkey(code, val)
+            late_shift_consumed = False
+            if val == 1:
+                if self._last_unshifted_sym is not None:
+                    sym_code, sym_ts = self._last_unshifted_sym
+                    self._last_unshifted_sym = None
+                    dt_s = ev.timestamp - sym_ts
+                    if (
+                        self._passthrough
+                        and self.enabled
+                        and self.config.minor_typo_correction
+                        and not self._held_mods
+                        and not self.monitor.is_capslock_on()
+                        and sym_code in self._held_keys
+                        and 0.0 <= dt_s <= _LATE_SHIFT_WINDOW_S
+                    ):
+                        cur_lay = (
+                            self._last_observed_layout
+                            or self.layout_mgr.get_current_layout()
+                            or "us"
+                        )
+                        pair = LAYOUTS.get(cur_lay, {}).get(sym_code)
+                        if (
+                            pair is not None
+                            and not pair[0].isalpha()
+                            and not pair[1].isalpha()
+                            and pair[0] != pair[1]
+                        ):
+                            self._late_shift_armed = (sym_code, sym_ts, dt_s)
+                            late_shift_consumed = True
+                else:
+                    self._late_shift_armed = None
+            elif val == 0 and self._late_shift_armed is not None:
+                late_shift_consumed = True
+                sym_code = self._late_shift_armed[0]
+                if not self._held_shift and sym_code not in self._held_keys:
+                    self._maybe_apply_late_shift_symbol(ev.timestamp)
+            if late_shift_consumed:
+                self._toggle_hk.clean = False
+                self._report_hk.clean = False
+            else:
+                self._track_double_tap_hotkey(code, val)
             return
 
         # Non-Shift modifiers (Ctrl, Alt, Super): always forward, track double-tap hotkey if configured
         if code in NON_SHIFT_MODIFIERS:
+            if val == 1:
+                self._last_unshifted_sym = None
+                self._late_shift_armed = None
             self._forward(code, val)
             self._track_double_tap_hotkey(code, val)
             if val == 0 and not self._held_mods and self._shortcut_restore_layout is not None:
@@ -2340,6 +2461,21 @@ class AutoSwitchDaemon:
         if val == 1:
             self._toggle_hk.clean = False
             self._report_hk.clean = False
+            self._late_shift_armed = None
+            if (
+                self._passthrough
+                and code in _LATE_SHIFT_SYMBOL_KEYS
+                and not self._held_shift
+                and not self._held_mods
+            ):
+                self._last_unshifted_sym = (code, ev.timestamp)
+            else:
+                self._last_unshifted_sym = None
+        elif val == 2:
+            if self._last_unshifted_sym is not None and self._last_unshifted_sym[0] == code:
+                self._last_unshifted_sym = None
+            if self._late_shift_armed is not None and self._late_shift_armed[0] == code:
+                self._late_shift_armed = None
 
         # Single-key toggle hotkeys (Scroll Lock, Pause / Break) when no modifiers are held
         sk_code = _SINGLE_KEY_HOTKEY_CODE.get(self.config.toggle_hotkey)
@@ -2368,14 +2504,15 @@ class AutoSwitchDaemon:
         # compositor software key-repeat even without a late kernel val==2 event.
         if val == 0:
             down_ts = self._key_down_ts.pop(code, None)
-            if (
+            long_hold = (
                 self._passthrough
                 and down_ts is not None
                 and self._repeat_delay_s > 0.0
                 and (ev.timestamp - down_ts) >= self._repeat_delay_s
                 and (code in PRINTABLE_KEYS or code == KEY_BACKSPACE)
                 and not self._held_mods
-            ):
+            )
+            if long_hold:
                 self._word_buf.clear()
                 self._word_mid_switched = False
                 self._word_chain.clear()
@@ -2387,6 +2524,13 @@ class AutoSwitchDaemon:
                     self._last_bs_time = time.monotonic()
                     self._cursor_edited_at = self._last_bs_time
             self._forward(code, 0)
+            if self._last_unshifted_sym is not None and self._last_unshifted_sym[0] == code:
+                self._last_unshifted_sym = None
+            if self._late_shift_armed is not None and self._late_shift_armed[0] == code:
+                if long_hold:
+                    self._late_shift_armed = None
+                elif not self._held_shift:
+                    self._maybe_apply_late_shift_symbol(ev.timestamp)
             return
 
         # Shortcut (Ctrl/Alt/Super held): optionally switch to 'us' first (pass-through), then forward

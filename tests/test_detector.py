@@ -1147,6 +1147,19 @@ class TestDetector(unittest.TestCase):
             ("porbelm", "problem"),
             ("wroknig", "working"),
             ("tsetnig", "testing"),
+            ("laso", "also"),
+            ("tiem", "time"),
+            ("wnat", "want"),
+            ("nede", "need"),
+            ("maed", "made"),
+            ("software-factorty", "software-factory"),
+            ("open-soruce", "open-source"),
+            ("auto-swtich", "auto-switch"),
+            ("sofwtare-factory", "software-factory"),
+            ("cross-paltform", "cross-platform"),
+            ("experiemmtn", "experiment"),
+            ("sundso", "sounds"),
+            ("wrkingo", "working"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1272,6 +1285,10 @@ class TestDetector(unittest.TestCase):
             "WRK", "Wrk", "Ony", "ONY", "Thm", "THM", "Valey", "Sitll", "Balck", "sepak",
             "sueraneme", "Thje", "omne", "yoku", "bhut",
             "mask,img", "val,idx", "k,means", "m,step", "l,value", "yaml,toml",
+            "Laso", "Tahn", "Nede", "Yera", "Tiem",
+            "software-factory", "auto-scaler", "grid-cols", "flex-shrink", "bg-slate",
+            "--factorty", "x-ray", "UTF-8", "react-dom", "node-gyp", "py-yaml",
+            "SIGTTIN", "mcommerce", "Rieman", "issue0", "var0", "item0",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1294,15 +1311,36 @@ class TestDetector(unittest.TestCase):
             ("לפמים", "לפעמים"),
             ("שאנחו", "שאנחנו"),
             ("שבוות", "שבועות"),
+            ("בפופריל", "בפרופיל"),
+            ("פופריל", "פרופיל"),
+            ("שכאיול", "שכאילו"),
         ]:
             res_he = self.det.suggest_minor_typo(string_to_keystrokes(typed_he, "il"), "il")
             self.assertIsNotNone(res_he, f"Expected Hebrew typo fix for {typed_he!r} -> {expected_he!r}")
             self.assertEqual(res_he.to_text, expected_he)
-        for safe_he_omit in ("אומים", "המלחה", "פילות", "להאין", "להכיס"):
+        for safe_he_omit in ("אומים", "המלחה", "פילות", "להאין", "להכיס", "שהכרזתי", "ושהמטרה", "לעדין"):
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe_he_omit, "il"), "il"),
                 f"False positive Hebrew typo fix on {safe_he_omit!r}",
             )
+
+        # Wrong-layout + minor-typo back-correction for 6-char OOV Hebrew swap ('afthuk' -> 'שכאילו')
+        bc_afthuk = self.det.back_correct_keys(string_to_keystrokes("afthuk", "us"), "us", "il")
+        self.assertIsNotNone(bc_afthuk)
+        self.assertEqual(render_keystrokes(bc_afthuk, "il"), "שכאילו")
+
+        # Known sites / modern dev tools typed in Hebrew layout ('טמקא' -> 'ynet' at ctx=0 only,
+        # protecting mid-sentence Hebrew 'טמקא'; OOV modern tools 'בישאעפא' -> 'chatgpt', etc.)
+        dec_ynet0 = self.det.detect(string_to_keystrokes("טמקא", "il"), "il", ["us", "il"], context_words=0)
+        self.assertIsNotNone(dec_ynet0)
+        self.assertEqual(dec_ynet0.to_text, "ynet")
+        self.assertIsNone(
+            self.det.detect(string_to_keystrokes("טמקא", "il"), "il", ["us", "il"], context_words=1)
+        )
+        for tool in ("chatgpt", "kubectl", "pytest", "pnpm", "tmux"):
+            dec_tool = self.det.detect(string_to_keystrokes(tool, "us"), "il", ["us", "il"], context_words=0)
+            self.assertIsNotNone(dec_tool, f"Expected Hebrew-typed {tool!r} to switch to 'us'")
+            self.assertEqual(dec_tool.to_text, tool)
 
         # Hebrew lookbehind context disambiguation ('אני ראוה' -> 'אני רואה', 'את אוצה' -> 'את רוצה';
         # keeps 'חלון ראוה' and 'הזמן אוצה' untouched) and deep prefix check for idle final-swap safety.

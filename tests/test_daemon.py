@@ -1633,6 +1633,10 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("just put my uisernmam,e", "just put my username "),
             ("in thje profile)", "in the profile) "),
             ("i thought on deksotp maybe", "i thought on desktop maybe "),
+            ("i've laso made", "i've also made "),
+            ("software-factorty landing page", "software-factory landing page "),
+            ("might want to experiemmtn on this", "might want to experiment on this "),
+            ("sundso good", "sounds good "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1686,6 +1690,8 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("sitll", "still"),
             ("thje", "the"),
             ("deksotp", "desktop"),
+            ("laso", "also"),
+            ("software-factorty", "software-factory"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))
@@ -1897,6 +1903,133 @@ class TestDaemonPassthrough(unittest.TestCase):
         evs_egq += [d_egq.physical_event(KEY_ENTER, 1), d_egq.physical_event(KEY_ENTER, 0)]
         dm_egq.process_events(evs_egq)
         self.assertEqual(d_egq.text, "'hello using'\n")
+
+        # Report #1: Hebrew 3-letter rollover ('שאתה שם קוד בפופריל ') -> 'שאתה שם קוד בפרופיל '
+        d_pr, dm_pr = self._make_daemon("il")
+        for w_pr in ("שאתה", "שם", "קוד", "בפופריל"):
+            dm_pr.process_events(_tap_keystrokes(d_pr, string_to_keystrokes(w_pr, "il"), trailing_space=True))
+        self.assertEqual(d_pr.text, "שאתה שם קוד בפרופיל ")
+        self.assertEqual(d_pr.layout, "il")
+
+        # Report #2: 'employee afthuk hfuk' (US layout) -> 'employee שכאילו יכול' via mid-word back-correction
+        d_af, dm_af = self._make_daemon("us")
+        dm_af.process_events(
+            _tap_keystrokes(d_af, string_to_keystrokes("employee", "us"), trailing_space=True)
+            + _tap_keystrokes(d_af, string_to_keystrokes("afthuk", "us"), trailing_space=True)
+            + _tap_keystrokes(d_af, string_to_keystrokes("hfuk", "us"), trailing_space=False)
+        )
+        self.assertEqual(d_af.text, "employee שכאילו יכול")
+        self.assertEqual(d_af.layout, "il")
+
+        # Report #3: standalone 'טמקא' switches to 'ynet' on Enter AND on idle pause,
+        # while mid-sentence Hebrew 'ראיתי טמקא ' keeps 'טמקא'.
+        d_yn1, dm_yn1 = self._make_daemon("il")
+        evs_yn1 = _tap_keystrokes(d_yn1, string_to_keystrokes("טמקא", "il"), trailing_space=False)
+        evs_yn1 += [d_yn1.physical_event(KEY_ENTER, 1), d_yn1.physical_event(KEY_ENTER, 0)]
+        dm_yn1.process_events(evs_yn1)
+        self.assertEqual(d_yn1.text, "ynet\n")
+        self.assertEqual(d_yn1.layout, "us")
+
+        d_yn2, dm_yn2 = self._make_daemon("il")
+        dm_yn2.process_events(_tap_keystrokes(d_yn2, string_to_keystrokes("טמקא", "il"), trailing_space=False))
+        self.assertTrue(dm_yn2._try_idle_correction(now=dm_yn2._last_key_time + 0.40))
+        self.assertEqual(d_yn2.text, "ynet")
+        self.assertEqual(d_yn2.layout, "us")
+
+        d_yn3, dm_yn3 = self._make_daemon("il")
+        dm_yn3.process_events(
+            _tap_keystrokes(d_yn3, string_to_keystrokes("ראיתי", "il"), trailing_space=True)
+            + _tap_keystrokes(d_yn3, string_to_keystrokes("טמקא", "il"), trailing_space=True)
+        )
+        self.assertEqual(d_yn3.text, "ראיתי טמקא ")
+        self.assertEqual(d_yn3.layout, "il")
+
+    def test_late_shift_symbol_rollover_and_safety(self) -> None:
+        """Hardware-timed inverted Shift+symbol chord (e.g. pressing KEY_0 6ms before RightShift
+        while KEY_0 is still held, then releasing Shift unused) fixes 'issue0' -> 'issue)' in
+        pass-through mode, while never touching 'var0A', sequential 'var0' + delayed Shift,
+        Shift+Enter, or Hebrew letter keys."""
+        # 1) Exact Report #4 replay: "(could be a general issue0" with KEY_0 6ms before RightShift
+        d, dm = self._make_daemon("us")
+        evs = _tap_keystrokes(d, string_to_keystrokes("(could", "us"), trailing_space=True)
+        for w in ("be", "a", "general"):
+            evs += _tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True)
+        evs += _tap_keystrokes(d, string_to_keystrokes("issue", "us"), trailing_space=False)
+        evs += [
+            RawKeyEvent(code=KEY_0, value=1, timestamp=57.592, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_RIGHTSHIFT, value=1, timestamp=57.598, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_0, value=0, timestamp=57.689, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_RIGHTSHIFT, value=0, timestamp=57.697, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_ENTER, value=1, timestamp=57.855, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_ENTER, value=0, timestamp=57.945, is_pointer=False, device_name="sim"),
+        ]
+        dm.process_events(evs)
+        self.assertEqual(d.text, "(could be a general issue)\n")
+        self.assertTrue(dm.enabled)
+
+        # 2) Shift released slightly before symbol key also fixes ('hello1' -> 'hello!')
+        d2, dm2 = self._make_daemon("us")
+        evs2 = _tap_keystrokes(d2, string_to_keystrokes("hello", "us"), trailing_space=False)
+        evs2 += [
+            RawKeyEvent(code=KEY_1, value=1, timestamp=10.000, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_LEFTSHIFT, value=1, timestamp=10.012, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_LEFTSHIFT, value=0, timestamp=10.060, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_1, value=0, timestamp=10.080, is_pointer=False, device_name="sim"),
+        ]
+        dm2.process_events(evs2)
+        self.assertEqual(d2.text, "hello!")
+
+        # 3) Safety: 'var0' followed immediately by Shift+A ('var0A') — Shift WAS used for 'A'!
+        d3, dm3 = self._make_daemon("us")
+        evs3 = _tap_keystrokes(d3, string_to_keystrokes("var", "us"), trailing_space=False)
+        evs3 += [
+            RawKeyEvent(code=KEY_0, value=1, timestamp=20.000, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_RIGHTSHIFT, value=1, timestamp=20.008, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_A, value=1, timestamp=20.050, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_0, value=0, timestamp=20.060, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_A, value=0, timestamp=20.090, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_RIGHTSHIFT, value=0, timestamp=20.110, is_pointer=False, device_name="sim"),
+        ]
+        dm3.process_events(evs3)
+        self.assertEqual(d3.text, "var0A")
+
+        # 4) Safety: 'var0' then KEY_0 released then Shift tapped 100ms later -> stays 'var0'
+        d4, dm4 = self._make_daemon("us")
+        evs4 = _tap_keystrokes(d4, string_to_keystrokes("var", "us"), trailing_space=False)
+        evs4 += [
+            RawKeyEvent(code=KEY_0, value=1, timestamp=30.000, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_0, value=0, timestamp=30.050, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_RIGHTSHIFT, value=1, timestamp=30.150, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_RIGHTSHIFT, value=0, timestamp=30.200, is_pointer=False, device_name="sim"),
+        ]
+        dm4.process_events(evs4)
+        self.assertEqual(d4.text, "var0")
+
+        # 5) Safety: 'var0' + Shift + Shift+Enter while Shift still held -> stays 'var0\n'
+        d5, dm5 = self._make_daemon("us")
+        evs5 = _tap_keystrokes(d5, string_to_keystrokes("var", "us"), trailing_space=False)
+        evs5 += [
+            RawKeyEvent(code=KEY_0, value=1, timestamp=40.000, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_RIGHTSHIFT, value=1, timestamp=40.006, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_0, value=0, timestamp=40.050, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_ENTER, value=1, timestamp=40.070, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_ENTER, value=0, timestamp=40.110, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_RIGHTSHIFT, value=0, timestamp=40.130, is_pointer=False, device_name="sim"),
+        ]
+        dm5.process_events(evs5)
+        self.assertEqual(d5.text, "var0\n")
+
+        # 6) Safety: Hebrew letter key KEY_COMMA ('ת') with late Shift stays 'ת' (never becomes '>')
+        d6, dm6 = self._make_daemon("il")
+        ks_tav = string_to_keystrokes("ת", "il")[0]
+        evs6 = [
+            RawKeyEvent(code=ks_tav.code, value=1, timestamp=50.000, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_RIGHTSHIFT, value=1, timestamp=50.006, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=ks_tav.code, value=0, timestamp=50.060, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_RIGHTSHIFT, value=0, timestamp=50.080, is_pointer=False, device_name="sim"),
+        ]
+        dm6.process_events(evs6)
+        self.assertEqual(d6.text, "ת")
 
         # Poisoned buffer after Backspace must NEVER unpoison mid-word (Report #18 regression:
         # typing 'hjere' starting <0.45s after BS must stay poisoned through the whole word
