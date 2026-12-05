@@ -1090,6 +1090,31 @@ class TestDetector(unittest.TestCase):
             ("languagef", "language"),
             ("keybod?", "keyboard?"),
             ("keybrd", "keyboard"),
+            ("lke", "like"),
+            ("hve", "have"),
+            ("tey", "they"),
+            ("tme", "time"),
+            ("liek", "like"),
+            ("thye", "they"),
+            ("succinet", "succinct"),
+            ("exmplae", "example"),
+            ("exmplaes", "examples"),
+            ("imagef", "image"),
+            ("esaiyl", "easily"),
+            ("poelpe", "people"),
+            ("heandle", "handle"),
+            ("il'll", "i'll"),
+            ("im'm", "i'm"),
+            ("iv've", "i've"),
+            ("dont't", "don't"),
+            ("wer're", "we're"),
+            ("youl'll", "you'll"),
+            ("succeded", "succeeded"),
+            ("eys", "yes"),
+            ("yse", "yes"),
+            ("oen", "one"),
+            ("egt", "get"),
+            ("uor", "our"),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1114,6 +1139,19 @@ class TestDetector(unittest.TestCase):
             ("w", "ith", "with"),
             ("hav", "e", "have"),
             ("fro", "m", "from"),
+            ("ont", "his", "on this"),
+            ("ont", "he", "on the"),
+            ("tot", "he", "to the"),
+            ("oft", "he", "of the"),
+            ("tot", "his", "to this"),
+            ("oft", "his", "of this"),
+            ("itt", "he", "it the"),
+            ("itt", "his", "it this"),
+            ("an", "dit", "and it"),
+            ("t", "odo", "to do"),
+            ("t", "obe", "to be"),
+            ("h", "eis", "he is"),
+            ("o", "nme", "on me"),
         ]:
             res_ss = self.det.suggest_space_shift_typo(
                 string_to_keystrokes(w1, "us"), string_to_keystrokes(w2, "us"), "us"
@@ -1124,6 +1162,7 @@ class TestDetector(unittest.TestCase):
             ("AR", "EA"), ("park", "ave"), ("inn", "ot"), ("ally", "ou"),
             ("f", "or"), ("h", "is"), ("h", "as"), ("w", "as"), ("c", "an"),
             ("on", "e"), ("no", "t"), ("you", "r"), ("a", "bout"), ("x", "or"), ("T", "he"),
+            ("inf", "or"), ("fort", "he"), ("not", "his"), ("on", "his"), ("T", "odo"),
         ]:
             self.assertIsNone(
                 self.det.suggest_space_shift_typo(
@@ -1154,6 +1193,11 @@ class TestDetector(unittest.TestCase):
             ("newone", "new one"),
             ("fixedone", "fixed one"),
             ("triedone", "tried one"),
+            ("bebable", "be able"),
+            ("inbthe", "in the"),
+            ("tobthe", "to the"),
+            ("canbbe", "can be"),
+            ("willbbe", "will be"),
         ]:
             res = self.det.suggest_missing_space_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected missing-space split for {typed!r} -> {expected!r}")
@@ -1189,6 +1233,10 @@ class TestDetector(unittest.TestCase):
             "standalone", "CapitalOne", "MediaOne", "Missedone",
             "journald", "dockerd", "bluetoothd", "printf", "sprintf", "fprintf", "Messagef",
             "Keybod", "passwd", "stdout", "stderr", "youll", "ned",
+            "epepaelaing", "juts", "weer", "evry", "Liek", "Thye", "Tey", "TME", "slummer",
+            "inband", "canbus", "webable", "webonly", "outbox", "onboard", "forbid",
+            "Shevat", "Indianan", "wth", "tht", "frm", "sababa", "shabbat", "bebop",
+            "id'd", "ID'd", "bill's", "suer", "exampection", "tis", "Tis", "TIS", "Eys", "EYS",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1246,6 +1294,22 @@ class TestDetector(unittest.TestCase):
                 string_to_keystrokes("הזמן", "il"), string_to_keystrokes("אוצה", "il"), "il"
             )
         )
+        # Context-disambiguated lowercase 'tis' -> 'this' after prepositions/verbs ('in tis' -> 'this'),
+        # while protecting capitalized 'TIS'/'Tis' and poetic "'tis" contexts.
+        for prev_tis in ("in", "on", "for", "with", "fix", "use", "is"):
+            res_tis = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_tis, "us"), string_to_keystrokes("tis", "us"), "us"
+            )
+            self.assertIsNotNone(res_tis, f"Expected '{prev_tis} tis' -> 'this'")
+            self.assertEqual(res_tis[0].to_text, "this")
+            self.assertFalse(res_tis[1])
+        for prev_safe, cur_safe in (("in", "TIS"), ("in", "Tis"), ("well", "tis")):
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_safe, "us"), string_to_keystrokes(cur_safe, "us"), "us"
+                ),
+                f"False positive context typo on {prev_safe!r} {cur_safe!r}",
+            )
         self.assertFalse(self.det.is_deep_prefix(string_to_keystrokes("רוהצ", "il"), "il"))
         for deep_pre, lay in [("מיינ", "il"), ("האתמ", "il"), ("לדרב", "il"), ("shti", "us"), ("veyr", "us")]:
             self.assertTrue(

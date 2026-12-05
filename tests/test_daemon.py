@@ -1505,6 +1505,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("let;'s", "let's"),
             ("a nother", "another"),
             ("fo ryou", "for you"),
+            ("t odo", "to do"),
         ]:
             d_i, dm_i = self._make_daemon("us")
             words = typed.split(" ")
@@ -1610,6 +1611,19 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("what's our status/nexxt step", "what's our status/next step "),
             ("is it possible that suggggeestions", "is it possible that suggestions "),
             ("choices made by mistrake)", "choices made by mistake) "),
+            ("no banner ont his", "no banner on this "),
+            ("it should behave lke the other", "it should behave like the other "),
+            ("it should behave liek the other", "it should behave like the other "),
+            ("graphs are more succinet", "graphs are more succinct "),
+            ("show me a visual exmplae", "show me a visual example "),
+            ("it's imagef with agent fomo", "it's image with agent fomo "),
+            ("i should esaiyl bebable to", "i should easily be able to "),
+            ("it should detect this and heandle the move", "it should detect this and handle the move "),
+            ("i don't understand how il'll get", "i don't understand how i'll get "),
+            ("it wasn't clear it succeded", "it wasn't clear it succeeded "),
+            ("notifications in tis flow", "notifications in this flow "),
+            ("really easy t odo", "really easy to do "),
+            ("eys", "yes "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1654,6 +1668,10 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("performers/vemuies", "performers/venues"),
             ("suggggeestions", "suggestions"),
             ("mistrake)", "mistake)"),
+            ("exmplae", "example"),
+            ("liek", "like"),
+            ("heandle", "handle"),
+            ("il'll", "i'll"),
         ]:
             d_ir, dm_ir = self._make_daemon("us")
             dm_ir.process_events(_tap_keystrokes(d_ir, string_to_keystrokes(typed, "us"), trailing_space=False))
