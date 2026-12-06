@@ -128,6 +128,109 @@ class TestCrossPlatformMappings(unittest.TestCase):
             m_ioctl.assert_called_once_with(99, input_io.EVIOCGRAB, 1)
             m_drain.assert_called_once_with(99)
 
+    def test_evdev_keyd_coexistence_vendor_ebusy_backoff_and_deadlock_guard(self) -> None:
+        """1) VirtualKeyboard uses keyd's virtual vendor (0x0FAC) with a distinct product ID
+        so keyd ignores it under `[ids] *`.
+        2) Keyboards already grabbed by another remapper (EBUSY) back off cleanly instead
+        of spinning at 15ms intervals or stalling startup.
+        3) If another remapper still grabs autoswitch-virtual-keyboard, daemon refuses to
+        grab keyboards and cleans up instead of deadlocking user input."""
+        import errno
+        import sys
+        from unittest import mock
+
+        if sys.platform != "linux":
+            return
+
+        from autoswitch import input_io
+        from autoswitch.config import Config
+        from autoswitch.daemon import AutoSwitchDaemon
+
+        # 1) Vendor ID avoids keyd grabbing autoswitch-virtual-keyboard; product ID distinct from keyd
+        self.assertEqual(input_io.VIRTUAL_KBD_VENDOR, 0x0FAC)
+        self.assertNotIn(input_io.VIRTUAL_KBD_PRODUCT, (0x0ADE, 0x1ADE))
+
+        # 2) EBUSY backoff in _grab_device_cleanly and poll()
+        mon = input_io.EvdevMonitor(rescan_interval=2.5, passthrough=True)
+        busy_dev = input_io.InputDevice(
+            path="/dev/input/event2",
+            fd=101,
+            name="AT Translated Set 2 keyboard",
+            is_keyboard=True,
+            is_pointer=False,
+        )
+        grabbed_dev = input_io.InputDevice(
+            path="/dev/input/event10",
+            fd=102,
+            name="keyd virtual keyboard",
+            is_keyboard=True,
+            is_pointer=False,
+            grabbed=True,
+        )
+        mon._devices = {busy_dev.path: busy_dev, grabbed_dev.path: grabbed_dev}
+
+        ebusy_err = OSError(errno.EBUSY, "Device or resource busy")
+        with mock.patch.object(input_io, "_any_key_held", return_value=False), \
+             mock.patch.object(input_io.fcntl, "ioctl", side_effect=ebusy_err) as m_ioctl, \
+             mock.patch.object(input_io.time, "sleep") as m_sleep:
+            mon._grab_device_cleanly(busy_dev)
+            self.assertFalse(busy_dev.grabbed)
+            self.assertGreater(busy_dev.grab_busy_until, 0.0)
+            # Must abort immediately on EBUSY instead of sleeping/spinning for 250ms
+            m_ioctl.assert_called_once_with(101, input_io.EVIOCGRAB, 1)
+            m_sleep.assert_not_called()
+
+        # poll() skips EBUSY device during backoff and keeps full timeout (not 15ms busy-poll)
+        with mock.patch.object(mon, "scan"), \
+             mock.patch.object(input_io.fcntl, "ioctl") as m_ioctl, \
+             mock.patch.object(input_io.select, "select", return_value=([], [], [])) as m_select:
+            mon.poll(timeout=0.25)
+            m_ioctl.assert_not_called()
+            m_select.assert_called_once_with([102], [], [], 0.25)
+
+        # Once backoff expires (e.g. keyd stops), poll() retries and grabs cleanly
+        busy_dev.grab_busy_until = 0.0
+        with mock.patch.object(mon, "scan"), \
+             mock.patch.object(input_io, "_any_key_held", side_effect=[False, False]), \
+             mock.patch.object(input_io.fcntl, "ioctl") as m_ioctl, \
+             mock.patch.object(input_io.EvdevMonitor, "_drain_fd"), \
+             mock.patch.object(input_io.select, "select", return_value=([], [], [])):
+            mon.poll(timeout=0.25)
+            self.assertTrue(busy_dev.grabbed)
+            self.assertEqual(busy_dev.grab_busy_until, 0.0)
+            m_ioctl.assert_called_once_with(101, input_io.EVIOCGRAB, 1)
+
+        # 3) _is_device_grabbed_by_other detects EBUSY and immediately releases free devices
+        with mock.patch.object(input_io, "_any_key_held", return_value=False), \
+             mock.patch.object(input_io.fcntl, "ioctl", side_effect=ebusy_err):
+            self.assertTrue(input_io._is_device_grabbed_by_other(103))
+        with mock.patch.object(input_io, "_any_key_held", return_value=False), \
+             mock.patch.object(input_io.fcntl, "ioctl") as m_ioctl:
+            self.assertFalse(input_io._is_device_grabbed_by_other(103))
+            self.assertEqual(
+                m_ioctl.call_args_list,
+                [mock.call(103, input_io.EVIOCGRAB, 1), mock.call(103, input_io.EVIOCGRAB, 0)],
+            )
+
+        # 4) Daemon startup guard aborts & cleans up without grabbing keyboards if vkbd is grabbed
+        fake_mon = mock.MagicMock()
+        fake_mon.is_passthrough = True
+        fake_mon.is_virtual_keyboard_grabbed.return_value = True
+        fake_vkbd = mock.MagicMock()
+        fake_layout = mock.MagicMock()
+        daemon = AutoSwitchDaemon(
+            Config(),
+            layout_mgr=fake_layout,
+            detector=mock.MagicMock(),
+            monitor=fake_mon,
+            vkbd=fake_vkbd,
+        )
+        daemon._owns_vkbd = True
+        with self.assertRaises(RuntimeError):
+            daemon.run()
+        fake_mon.scan.assert_not_called()
+        fake_vkbd.close.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

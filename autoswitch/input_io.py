@@ -33,6 +33,12 @@ from .keycodes import (
 )
 
 VIRTUAL_KBD_NAME = "autoswitch-virtual-keyboard"
+# Vendor 0x0FAC is keyd's virtual-device marker (`dev->is_virtual = vendor == 0x0FAC`),
+# so keyd ignores autoswitch-virtual-keyboard even under `[ids] *` instead of grabbing
+# it and creating a keyd <-> autoswitch feedback deadlock. Product 0x0104 stays distinct
+# from keyd's own virtual keyboard (0x0ADE) and pointer (0x1ADE).
+VIRTUAL_KBD_VENDOR = 0x0FAC
+VIRTUAL_KBD_PRODUCT = 0x0104
 
 # Linux ioctl bit packing
 _IOC_NRBITS = 8
@@ -159,6 +165,43 @@ class InputDevice:
     is_keyboard: bool
     is_pointer: bool
     grabbed: bool = False
+    grab_busy_until: float = 0.0
+
+
+def _is_device_grabbed_by_other(fd: int) -> bool:
+    """Return True iff another process currently holds an exclusive EVIOCGRAB on fd."""
+    if fcntl is None or _any_key_held(fd):
+        return False
+    try:
+        fcntl.ioctl(fd, EVIOCGRAB, 1)
+    except OSError as exc:
+        return exc.errno == errno.EBUSY
+    try:
+        fcntl.ioctl(fd, EVIOCGRAB, 0)
+    except OSError:
+        pass
+    return False
+
+
+def is_virtual_keyboard_grabbed(name: str = VIRTUAL_KBD_NAME) -> bool:
+    """Check whether another daemon (e.g. a key remapper) has exclusively grabbed
+    autoswitch's own uinput virtual keyboard, which would deadlock pass-through mode."""
+    if fcntl is None:
+        return False
+    for path in sorted(glob.glob("/dev/input/event*")):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            if _get_device_name(fd) == name:
+                return _is_device_grabbed_by_other(fd)
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    return False
 
 
 @dataclass(frozen=True)
@@ -201,7 +244,9 @@ class EvdevMonitor:
             return False
         try:
             fcntl.ioctl(dev.fd, EVIOCGRAB, 1)
-        except OSError:
+        except OSError as exc:
+            if exc.errno == errno.EBUSY:
+                dev.grab_busy_until = time.monotonic() + self._rescan_interval
             return False
         if _any_key_held(dev.fd):
             try:
@@ -211,6 +256,7 @@ class EvdevMonitor:
             return False
         self._drain_fd(dev.fd)
         dev.grabbed = True
+        dev.grab_busy_until = 0.0
         return True
 
     def _grab_device_cleanly(self, dev: InputDevice) -> None:
@@ -223,7 +269,13 @@ class EvdevMonitor:
         while time.monotonic() < deadline:
             if self._try_grab_device_atomically(dev):
                 return
+            if dev.grab_busy_until > time.monotonic():
+                return
             time.sleep(0.005)
+
+    @staticmethod
+    def is_virtual_keyboard_grabbed() -> bool:
+        return is_virtual_keyboard_grabbed()
 
     def scan(self, force: bool = False) -> None:
         now = time.monotonic()
@@ -368,13 +420,17 @@ class EvdevMonitor:
         self.scan()
         pending_grab = False
         if self.is_passthrough:
+            now = time.monotonic()
             for dev in self.keyboards:
                 if not dev.grabbed:
+                    if now < dev.grab_busy_until:
+                        continue
                     if not self._try_grab_device_atomically(dev):
-                        pending_grab = True
-                        # Drain events while ungrabbed so Mutter handles them directly
-                        # without autoswitch forwarding duplicates through uinput.
-                        self._drain_fd(dev.fd)
+                        if dev.grab_busy_until <= now:
+                            pending_grab = True
+                            # Drain events while ungrabbed so Mutter handles them directly
+                            # without autoswitch forwarding duplicates through uinput.
+                            self._drain_fd(dev.fd)
 
         fd_map: Dict[int, InputDevice] = {
             d.fd: d
@@ -422,8 +478,8 @@ class VirtualKeyboard:
             setup = struct.pack(
                 UINPUT_SETUP_FMT,
                 0x03,  # BUS_USB
-                0x1D6B,
-                0x0104,
+                VIRTUAL_KBD_VENDOR,
+                VIRTUAL_KBD_PRODUCT,
                 1,
                 VIRTUAL_KBD_NAME.encode("utf-8"),
                 0,

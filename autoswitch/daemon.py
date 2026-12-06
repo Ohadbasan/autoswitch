@@ -2928,9 +2928,22 @@ class AutoSwitchDaemon:
             log.info("Taskbar tray icon active")
 
     def run(self) -> None:
+        if (
+            self._passthrough
+            and self._owns_vkbd
+            and callable(getattr(self.monitor, "is_virtual_keyboard_grabbed", None))
+            and self.monitor.is_virtual_keyboard_grabbed()
+        ):
+            self._cleanup()
+            raise RuntimeError(
+                "Another keyboard remapper (such as keyd/xremap/interception) exclusively "
+                "grabbed 'autoswitch-virtual-keyboard'. Exclude 'autoswitch-virtual-keyboard' "
+                "in your remapper config to avoid an input loop."
+            )
         self.monitor.scan(force=True)
         if not self.monitor.keyboards:
             if self.monitor.permission_errors:
+                self._cleanup()
                 raise PermissionError(
                     "Input permission denied: "
                     + "; ".join(self.monitor.permission_errors[:3])

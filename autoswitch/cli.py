@@ -67,7 +67,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     daemon = AutoSwitchDaemon(cfg)
     try:
         daemon.run()
-    except PermissionError as exc:
+    except (PermissionError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0
