@@ -280,6 +280,49 @@ class TestDaemonEndToEnd(unittest.TestCase):
         self.assertEqual(desktop.layout, "il")
         self.assertEqual(desktop.text, "יכול לנסות ")
 
+    def test_keys_typed_during_typo_fix_grab_are_retyped_in_order(self) -> None:
+        """Fast typing while a typo fix is being typed: keys swallowed by the grab must be
+        re-typed after the fix, in order, not dropped."""
+        desktop, daemon = self._make_daemon("us")
+        for ev in _tap_keystrokes(desktop, string_to_keystrokes("helllo", "us"), trailing_space=False):
+            daemon.process_events([ev])
+        w, o = string_to_keystrokes("wo", "us")
+        desktop._queued_during_grab.extend([
+            RawKeyEvent(w.code, 1, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(w.code, 0, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(o.code, 1, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(o.code, 0, False, "SimKeyboard", time.monotonic()),
+        ])
+        daemon.process_events([
+            desktop.physical_event(KEY_SPACE, 1),
+            desktop.physical_event(KEY_SPACE, 0),
+        ])
+        self.assertEqual(desktop.text, "hello wo")
+
+    def test_fast_typing_with_key_still_down_holds_and_retypes_next_word(self) -> None:
+        """Fast typing: the next word's first key is still physically down when a switch
+        fires. On a monitor that swallows keys while grabbed (macOS), the grab must still
+        happen so the rest of the next word can't land in the middle of the fix."""
+        desktop, daemon = self._make_daemon("il")
+        desktop.swallows_while_grabbed = True
+        for ev in _tap_keystrokes(desktop, string_to_keystrokes("hello", "us"), trailing_space=False):
+            daemon.process_events([ev])
+        y, o, u = string_to_keystrokes("you", "us")
+        desktop._queued_during_grab.extend([
+            RawKeyEvent(y.code, 0, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(o.code, 1, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(o.code, 0, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(u.code, 1, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(u.code, 0, False, "SimKeyboard", time.monotonic()),
+        ])
+        daemon.process_events([
+            desktop.physical_event(KEY_SPACE, 1),
+            desktop.physical_event(y.code, 1),  # 'y' pressed, still held when the fix starts
+            desktop.physical_event(KEY_SPACE, 0),
+        ])
+        self.assertEqual(desktop.layout, "us")
+        self.assertEqual(desktop.text, "hello you")
+
     def test_keys_typed_during_grab_are_replayed_in_new_layout(self) -> None:
         """Keys pressed while EVIOCGRAB is active during the ~50ms switch must be queued
         and replayed cleanly in the NEW layout right after the converted word."""

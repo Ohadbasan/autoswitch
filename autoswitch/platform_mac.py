@@ -19,7 +19,7 @@ import select
 import sys
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .input_io import InputDevice, RawKeyEvent
 from .keycodes import (
@@ -129,6 +129,7 @@ EVDEV_TO_MAC: Dict[int, int] = {
 MAC_TO_EVDEV: Dict[int, int] = {mac: ev for ev, mac in EVDEV_TO_MAC.items()}
 
 AUTOSWITCH_MAGIC = 0x41535731  # 'ASW1' tag for our own synthetic CGEvents
+GRAB_MAX_S = 1.0
 
 
 def parse_mac_input_source_id(source_id: str) -> Optional[str]:
@@ -174,6 +175,7 @@ if sys.platform == "darwin":
     kCGEventFlagMaskControl = 1 << 18
     kCGEventFlagMaskAlternate = 1 << 19
     kCGEventFlagMaskCommand = 1 << 20
+    SHORTCUT_FLAGS = kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand
     kCFStringEncodingUTF8 = 0x08000100
 
     # CoreFoundation helpers
@@ -382,6 +384,9 @@ if sys.platform == "darwin":
             self._tap_failed = False
             self.permission_errors: List[str] = []
             self._ready = threading.Event()
+            self._grab_started: Optional[float] = None
+            self._grab_lock = threading.Lock()
+            self._swallowed_down: Set[int] = set()
 
             # Check Accessibility upfront so we never silently run with dropped events
             should_prompt = not bool(os.environ.get("CI"))
@@ -457,9 +462,24 @@ if sys.platform == "darwin":
                 if ev_code is None:
                     return event
                 if etype == kCGEventKeyDown:
-                    self._enqueue(RawKeyEvent(ev_code, 1, False, "MacKeyboard", now))
+                    # While a correction is being typed, swallow real keys so they can't land
+                    # between our synthetic backspaces/replay; the daemon re-types them after.
+                    # Shortcuts (Cmd/Ctrl/Opt held) pass through: the daemon never re-types them.
+                    # Under the lock so ungrab_keyboards() knows every event it can still find
+                    # queued afterwards was swallowed.
+                    with self._grab_lock:
+                        self._enqueue(RawKeyEvent(ev_code, 1, False, "MacKeyboard", now))
+                        shortcut = int(_cg.CGEventGetFlags(event)) & SHORTCUT_FLAGS
+                        if not shortcut and self._grab_active(now):
+                            self._swallowed_down.add(mac_code)
+                            return None
                 elif etype == kCGEventKeyUp:
                     self._enqueue(RawKeyEvent(ev_code, 0, False, "MacKeyboard", now))
+                    # Only swallow the release if we swallowed its press, so apps never see a
+                    # press without its release.
+                    if mac_code in self._swallowed_down:
+                        self._swallowed_down.discard(mac_code)
+                        return None
                 elif etype == kCGEventFlagsChanged:
                     flag_bit = mod_mask_by_key.get(ev_code)
                     if flag_bit is not None:
@@ -496,11 +516,22 @@ if sys.platform == "darwin":
         def scan(self, force: bool = False) -> None:
             pass
 
+        def _grab_active(self, now: float) -> bool:
+            # Fail open: a grab older than GRAB_MAX_S is ignored so a stuck daemon can never
+            # eat the keyboard.
+            started = self._grab_started
+            return started is not None and (now - started) < GRAB_MAX_S
+
+        # Keys typed while grabbed never reach apps; the daemon must re-type them.
+        swallows_while_grabbed = True
+
         def grab_keyboards(self) -> None:
-            pass
+            with self._grab_lock:
+                self._grab_started = time.monotonic()
 
         def ungrab_keyboards(self) -> None:
-            pass
+            with self._grab_lock:
+                self._grab_started = None
 
         @property
         def keyboards(self) -> List[InputDevice]:

@@ -557,9 +557,15 @@ class AutoSwitchDaemon:
         )
         if not ok_to_proceed:
             return False, []
+        grabbed_events: List[RawKeyEvent] = []
         if can_grab:
             self.monitor.grab_keyboards()
         try:
+            if can_grab:
+                # Keys that reached the app before the grab took effect are already on
+                # screen: delete and re-type them with the rest.
+                for ev in self.monitor.read_nonblocking():
+                    self._consume_rollover_event(ev, rollover_keys)
             total_chars = delete_count + (1 if trigger is not None else 0) + len(rollover_keys)
             self.vkbd.send_backspaces(total_chars)
             replay = list(new_keys)
@@ -567,10 +573,18 @@ class AutoSwitchDaemon:
                 replay.append(trigger)
             replay.extend(rollover_keys)
             self.vkbd.replay_keystrokes(replay)
+            while can_grab:
+                evs = self.monitor.read_nonblocking()
+                if not evs:
+                    break
+                grabbed_events.extend(evs)
         finally:
             if can_grab:
                 self.monitor.ungrab_keyboards()
-        return True, list(rollover_keys)
+        self._collect_swallowed_after_ungrab(can_grab, grabbed_events)
+        trailing_keys: List[KeyStroke] = list(rollover_keys)
+        self._retype_grabbed(grabbed_events, trailing_keys)
+        return True, trailing_keys
 
     def _perform_mid_word_replace_passthrough(
         self,
@@ -1229,7 +1243,11 @@ class AutoSwitchDaemon:
         if self._held_shift or self._held_mods:
             return False, rollover_keys, False
 
-        return True, rollover_keys, not bool(self._held_keys)
+        # An evdev-style grab with a key still down can strand that key, so it waits for an
+        # idle keyboard. A monitor that swallows per event (macOS) lets a held key's release
+        # through, so it can grab mid-typing, which is exactly when holding keys matters.
+        can_grab = not self._held_keys or getattr(self.monitor, "swallows_while_grabbed", False)
+        return True, rollover_keys, bool(can_grab)
 
     def _perform_replace_passive(
         self,
@@ -1302,35 +1320,51 @@ class AutoSwitchDaemon:
             if can_grab:
                 self.monitor.ungrab_keyboards()
 
+        self._collect_swallowed_after_ungrab(can_grab, grabbed_events)
         trailing_keys: List[KeyStroke] = list(rollover_keys)
-        if grabbed_events:
-            grab_shift: Set[int] = set()
-            grab_mods: Set[int] = set()
-            for ev in grabbed_events:
-                self._update_key_state(ev)
-                if ev.code in SHIFT_KEYS:
-                    if ev.value == 1:
-                        grab_shift.add(ev.code)
-                    elif ev.value == 0:
-                        grab_shift.discard(ev.code)
-                    continue
-                if ev.code in NON_SHIFT_MODIFIERS:
-                    if ev.value == 1:
-                        grab_mods.add(ev.code)
-                    elif ev.value == 0:
-                        grab_mods.discard(ev.code)
-                    continue
-                if ev.value == 1 and not grab_mods:
-                    ks = KeyStroke(ev.code, bool(grab_shift))
-                    self.vkbd.replay_keystrokes([ks])
-                    if ev.code in PRINTABLE_KEYS and not is_universal_trigger(ev.code, ks.shift):
-                        trailing_keys.append(ks)
-                    elif ev.code == KEY_SPACE or ev.code in RESET_KEYS or is_universal_trigger(ev.code, ks.shift):
-                        trailing_keys.clear()
-                    elif ev.code == KEY_BACKSPACE and trailing_keys:
-                        trailing_keys.pop()
-
+        self._retype_grabbed(grabbed_events, trailing_keys)
         return switched, trailing_keys
+
+    def _collect_swallowed_after_ungrab(
+        self, can_grab: bool, grabbed_events: List[RawKeyEvent]
+    ) -> None:
+        """On monitors that swallow keys while grabbed (macOS), anything still queued right
+        after ungrab was swallowed too and must be re-typed, or it is lost."""
+        if can_grab and getattr(self.monitor, "swallows_while_grabbed", False):
+            grabbed_events.extend(self.monitor.read_nonblocking())
+
+    def _retype_grabbed(
+        self, grabbed_events: List[RawKeyEvent], trailing_keys: List[KeyStroke]
+    ) -> None:
+        """Re-type keys the user pressed while the keyboard was grabbed for a correction,
+        after it, in order, and fold them into `trailing_keys`."""
+        if not grabbed_events or self.vkbd is None:
+            return
+        grab_shift: Set[int] = set()
+        grab_mods: Set[int] = set()
+        for ev in grabbed_events:
+            self._update_key_state(ev)
+            if ev.code in SHIFT_KEYS:
+                if ev.value == 1:
+                    grab_shift.add(ev.code)
+                elif ev.value == 0:
+                    grab_shift.discard(ev.code)
+                continue
+            if ev.code in NON_SHIFT_MODIFIERS:
+                if ev.value == 1:
+                    grab_mods.add(ev.code)
+                elif ev.value == 0:
+                    grab_mods.discard(ev.code)
+                continue
+            if ev.value == 1 and not grab_mods:
+                ks = KeyStroke(ev.code, bool(grab_shift))
+                self.vkbd.replay_keystrokes([ks])
+                if ev.code in PRINTABLE_KEYS and not is_universal_trigger(ev.code, ks.shift):
+                    trailing_keys.append(ks)
+                elif ev.code == KEY_SPACE or ev.code in RESET_KEYS or is_universal_trigger(ev.code, ks.shift):
+                    trailing_keys.clear()
+                elif ev.code == KEY_BACKSPACE and trailing_keys:
+                    trailing_keys.pop()
 
     def _is_hebrew_comma_apostrophe(
         self,
