@@ -198,6 +198,76 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "this",
         ),
     ),
+    # Lowercase 'tst' after modal/auxiliary verbs that require a bare infinitive -> 'test'
+    # (e.g. "we'll tst." -> "we'll test."; keeps 'TST', 'the tst file', 'rename to tst').
+    "tst": (
+        (
+            frozenset({
+                "i'll", "we'll", "you'll", "they'll", "he'll", "she'll", "it'll",
+                "let's", "can", "can't", "cannot", "could", "couldn't",
+                "will", "won't", "would", "wouldn't", "should", "shouldn't",
+                "must", "might", "may", "don't", "didn't", "doesn't",
+                "please", "plz", "gonna", "wanna",
+            }),
+            "test",
+        ),
+    ),
+    # Lowercase 'bne' after modal auxiliaries -> 'be' (never touches 'BNE', 'to bne', 'bne r0').
+    "bne": (
+        (
+            frozenset({
+                "will", "won't", "would", "wouldn't", "should", "shouldn't",
+                "could", "couldn't", "can", "can't", "cannot", "might", "may",
+                "must", "shall", "gonna", "i'll", "we'll", "you'll", "they'll",
+                "he'll", "she'll", "it'll", "that'll", "there'll",
+            }),
+            "be",
+        ),
+    ),
+    # Lowercase 'iu' after 1st-person / modal-inversion auxiliaries -> 'i'
+    # (e.g. 'may iu change' -> 'may i change'; keeps 'IU', '5000 iu', 'does iu').
+    "iu": (
+        (
+            frozenset({"may", "do", "did", "am"}),
+            "i",
+        ),
+    ),
+    # 'neded' is genuinely ambiguous between 1-omit 'needed' and 1-swap 'ended';
+    # disambiguate after words that unambiguously take 'needed' (e.g. 'if neded).' -> 'if needed).').
+    "neded": (
+        (
+            frozenset({
+                "if", "as", "when", "whenever", "where", "wherever", "unless", "until",
+                "not", "still", "only", "more", "less", "really", "actually",
+                "badly", "desperately", "urgently", "strictly", "also", "no", "longer",
+            }),
+            "needed",
+        ),
+    ),
+    # 'prpose' is genuinely ambiguous between 1-omit 'purpose' (noun) and 'propose' (verb);
+    # disambiguate via immediately preceding auxiliary/subject vs determiner/preposition.
+    "prpose": (
+        (
+            frozenset({
+                "to", "can", "can't", "cannot", "could", "couldn't",
+                "will", "won't", "would", "wouldn't", "should", "shouldn't",
+                "might", "may", "must", "i", "we", "you", "they",
+                "don't", "didn't", "let's", "i'll", "we'll", "they'll", "you'll",
+                "i'd", "we'd", "also", "just",
+            }),
+            "propose",
+        ),
+        (
+            frozenset({
+                "the", "a", "on", "for", "main", "sole", "only", "primary",
+                "real", "true", "this", "that", "its", "my", "our", "your",
+                "their", "his", "her", "whose", "what", "no", "any", "same",
+                "whole", "entire", "general", "specific", "exact", "actual",
+                "single", "dual",
+            }),
+            "purpose",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -310,6 +380,32 @@ _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
                 "nothing", "something",
             }),
             "see",
+        ),
+    ),
+    # Lowercase 'bne' before unambiguous 'be' complements -> 'be' (never touches 'BNE', 'bne r0')
+    "bne": (
+        (
+            frozenset({
+                "able", "sure", "careful", "fine", "good", "great", "nice",
+                "happy", "glad", "ready", "back", "here", "there", "done",
+                "used", "made", "seen", "found", "called", "fixed", "added",
+                "removed", "updated", "checked", "tested", "safe", "clear",
+                "better", "worse", "easier", "harder", "faster", "useful",
+                "helpful", "enough", "worth", "free", "open", "closed",
+                "available", "possible", "impossible", "needed", "required",
+                "expected", "allowed", "aware", "wrong", "right", "ok", "okay",
+                "very", "really", "too", "so", "more", "less", "pretty", "quite",
+            }),
+            "be",
+        ),
+    ),
+    # Lowercase 'iu' before 1st-person verbs impossible after 3rd-person singular 'IU' -> 'i'
+    "iu": (
+        (
+            frozenset({
+                "am", "don't", "haven't", "think", "want", "need", "know",
+            }),
+            "i",
         ),
     ),
 }
@@ -592,6 +688,7 @@ _EN_COMMON_MISSPELLINGS: Dict[str, str] = {
     "tommorrow": "tomorrow",
     "tomorow": "tomorrow",
     "trully": "truly",
+    "ture": "true",
     "untill": "until",
     "wierd": "weird",
     "writting": "writing",
@@ -856,6 +953,7 @@ class SwitchDecision:
     reason: str
     margin: float = 0.0
     to_zipf: float = 0.0
+    replay_keys: Optional[List[KeyStroke]] = None
 
 
 @dataclass(frozen=True)
@@ -1016,6 +1114,7 @@ class LanguageDetector:
         self._en_skel_vocab: Dict[str, List[Tuple[float, str]]] = {}
         self._en_anchor_vocab: Dict[Tuple[str, int], List[Tuple[str, float]]] = {}
         self._en_anag_vocab: Dict[str, List[Tuple[float, str]]] = {}
+        self._en_long_p2_vocab: Dict[Tuple[str, int], List[Tuple[str, float]]] = {}
         self._load_models()
 
     def _load_models(self) -> None:
@@ -1034,6 +1133,7 @@ class LanguageDetector:
                         self._en_skel_vocab,
                         self._en_anchor_vocab,
                         self._en_anag_vocab,
+                        self._en_long_p2_vocab,
                     ) = self._build_en_typo_indexes()
 
     @staticmethod
@@ -1058,23 +1158,28 @@ class LanguageDetector:
 
     @staticmethod
     def _build_en_typo_indexes(
-        top_n: int = 30000,
+        top_n: int = 50000,
     ) -> Tuple[
         Dict[str, List[Tuple[float, str]]],
         Dict[Tuple[str, int], List[Tuple[str, float]]],
         Dict[str, List[Tuple[float, str]]],
+        Dict[Tuple[str, int], List[Tuple[str, float]]],
     ]:
-        """Build three compact O(1) English typo indexes in a single pass over top_n words:
+        """Build compact O(1) English typo indexes in a single pass over top_n words:
         1) Deduplicated letter skeleton index for shifted double-consonant recovery ('dillema' -> 'dilemma').
         2) (prefix3, length) anchored index for internal 2-edit recovery ('maintentce' -> 'maintenance').
-        3) Sorted-letter anagram index (len >= 8) for local multi-rollover recovery ('epxerienmt' -> 'experiment')."""
+        3) Sorted-letter anagram index (len >= 7) for local multi-rollover recovery ('epxerienmt' -> 'experiment').
+        4) (prefix2, length) long-word index (len >= 10, z >= 3.0) for 10+ char 2-edit recovery ('ireversisble' -> 'irreversible')."""
         skel: Dict[str, List[Tuple[float, str]]] = {}
         anchor: Dict[Tuple[str, int], List[Tuple[str, float]]] = {}
         anag: Dict[str, List[Tuple[float, str]]] = {}
-        for w in wordfreq.top_n_list("en", top_n):
+        long_p2: Dict[Tuple[str, int], List[Tuple[str, float]]] = {}
+        for idx_w, w in enumerate(wordfreq.top_n_list("en", top_n)):
             if len(w) >= 6 and w.isascii() and w.isalpha():
                 z = _single_token_zipf(w, "en")
-                if z >= 3.2:
+                if len(w) >= 10 and z >= 3.0:
+                    long_p2.setdefault((w[:2], len(w)), []).append((w, z))
+                if idx_w < 30000 and z >= 3.2:
                     if len(w) >= 7:
                         anag.setdefault("".join(sorted(w)), []).append((z, w))
                     if z >= 3.4:
@@ -1085,7 +1190,7 @@ class LanguageDetector:
             entries.sort(reverse=True)
         for entries in anag.values():
             entries.sort(reverse=True)
-        return skel, anchor, anag
+        return skel, anchor, anag, long_p2
 
     def reload_user_lists(self) -> None:
         self.ignore_words = load_ignore_words()
@@ -1251,6 +1356,21 @@ class LanguageDetector:
             # Even for attested words, reject wildly malformed strings (e.g. bad punctuation)
             if cand.lm_score < -4.5:
                 continue
+            # Reject US->IL false switches into rare, poor-LM Hebrew loanwords (e.g. "etcx'" -> 'קאבס,',
+            # where trailing "'" penalizes US LM by ~0.8 while becoming ',' in Hebrew):
+            # 1) Any US->IL target with zipf < 3.0, terrible LM (< -3.65), and weak LM gain (< 1.2).
+            # 2) Trailing-apostrophe->comma asymmetry when target is rare (zipf < 3.2) and LM/gain is weak.
+            if current_layout == "us" and layout == "il":
+                lm_gain = cand.lm_score - cur_score.lm_score
+                if cand.zipf < 3.0 and cand.lm_score < -3.65 and lm_gain < 1.2:
+                    continue
+                if (
+                    eval_current_text.endswith("'")
+                    and cand.text.endswith(",")
+                    and cand.zipf < 3.2
+                    and (cand.lm_score < -3.40 or lm_gain < 1.5)
+                ):
+                    continue
 
             # Require stronger evidence for very short 2-char tokens, attested words in the
             # current language, or when already mid-sentence in the current layout (Bayesian
@@ -1361,17 +1481,31 @@ class LanguageDetector:
                 if best_el is not None:
                     el_score, el_cand, el_base, el_z = best_el
                     prefix_out = render_keystrokes(keys[:1], el_cand.layout) if peeled_prefix else ""
+                    out_text = prefix_out + el_cand.text
+                    out_replay_keys: Optional[List[KeyStroke]] = None
+                    # If there is NO 3+ char expressive run (only two doubled runs, e.g. 'pgnnhho' -> 'פעממיים'
+                    # where 'יי' is natural and 'ממ' is a fat-finger double-tap), check if the target layout
+                    # has a clean single-repeat typo fix ('פעממיים' -> 'פעמיים') while preserving slang like 'ייאללה'.
+                    has_triple_el = any(
+                        sum(1 for _ in grp) >= 3 for _, grp in itertools.groupby(el_cand.text)
+                    )
+                    if not has_triple_el:
+                        el_typo = self.suggest_minor_typo(keys, el_cand.layout)
+                        if el_typo is not None and el_typo.kind == "repeat":
+                            out_text = el_typo.to_text
+                            out_replay_keys = el_typo.keys
                     return SwitchDecision(
                         from_layout=current_layout,
                         to_layout=el_cand.layout,
                         from_text=current_text,
-                        to_text=prefix_out + el_cand.text,
+                        to_text=out_text,
                         reason=(
                             f"elongated({el_base}, z:{el_z:.1f}, "
                             f"cur_lm:{cur_score.lm_score:.2f})"
                         ),
                         margin=el_score,
                         to_zipf=el_z,
+                        replay_keys=out_replay_keys,
                     )
 
         # US->IL leading 'q' ('/' in Hebrew, right above 'a'='ש' on QWERTY) followed by a clean
@@ -2688,7 +2822,12 @@ class LanguageDetector:
 
         # Fast-path unambiguous classic English misspellings (e.g. 'dillema' -> 'dilemma',
         # 'knowledgable' -> 'knowledgeable', 'definately' -> 'definitely', 'seperate' -> 'separate')
-        if layout == "us" and not has_apos and low in _EN_COMMON_MISSPELLINGS:
+        if (
+            layout == "us"
+            and not has_apos
+            and low in _EN_COMMON_MISSPELLINGS
+            and not (is_title and low == "ture")
+        ):
             best = _EN_COMMON_MISSPELLINGS[low]
             best_z = _single_token_zipf(best, "en")
             dlm = self._lms[layout].mean_log_prob(best) - self._lms[layout].mean_log_prob(low)
@@ -3233,6 +3372,54 @@ class LanguageDetector:
                 )
                 if picked is not None:
                     kind = "repeat"
+            if (
+                picked is None
+                and cur_z == 0.0
+                and len(low) >= 6
+            ):
+                # 6+ char OOV Hebrew words with two doubled-letter runs (no 3+ run) where one is a
+                # strictly internal non-ו/י double-consonant fat-finger (e.g. 'פעממיים' -> 'פעמיים',
+                # z=4.92, Δlm=+0.30). Verified 0/151,010 rare Hebrew word FPs (protects 'ייאללה',
+                # 'מקוממות', 'מקוררות', 'התנועעה').
+                he_runs = [(ch, sum(1 for _ in grp)) for ch, grp in itertools.groupby(low)]
+                if (
+                    not any(cnt >= 3 for _, cnt in he_runs)
+                    and sum(1 for _, cnt in he_runs if cnt == 2) >= 2
+                ):
+                    he_int_dbl = {
+                        low[:i] + low[i + 1 :]
+                        for i in range(1, len(low) - 2)
+                        if low[i] == low[i + 1]
+                        and low[i] not in "וי"
+                        and (low[:i] + low[i + 1 :]) in cands_rep
+                    }
+                    if he_int_dbl:
+                        picked = _pick(
+                            he_int_dbl,
+                            min_z=4.5,
+                            min_gap=1.0,
+                            min_z_over_cur=4.5,
+                            min_dlm=0.20,
+                            min_best_lm=-2.35,
+                        )
+                        if picked is not None:
+                            kind = "repeat"
+        # Guard against ambiguous swap-vs-omit collisions in English (e.g. 'neded' has 1-swap 'ended'
+        # z=4.92 AND 1-omit 'needed' z=5.18; 'campign' has 'camping' vs 'campaign'; 'provde' has 'proved'
+        # vs 'provide'): abstain when a clean omission candidate has Zipf >= the swap candidate, letting
+        # context disambiguation handle unambiguous cases ('if neded' -> 'if needed').
+        if (
+            picked is not None
+            and kind == "swap"
+            and layout == "us"
+            and not has_apos
+            and cands_omit
+        ):
+            sw_z = picked[1]
+            for c_om in cands_omit:
+                z_om = _single_token_zipf(c_om, "en")
+                if z_om >= sw_z and lm.mean_log_prob(c_om) >= -2.35:
+                    return None
         if picked is None and cands_apos_roll:
             picked = _pick(
                 cands_apos_roll,
@@ -3292,9 +3479,12 @@ class LanguageDetector:
                 min_dlm_omit = 0.45 if cur_z > 0.0 else 0.18
             # Protect attested English words & names (e.g. 'itay', 'davi', 'cads', 'ailed',
             # 'pend', 'sates', 'deigned') from speculative letter insertion.
+            # For lowercase 5-char low-Zipf typos ('shuld' -> 'should', 'shold' -> 'should',
+            # 'relly' -> 'really', 'eally' -> 'really', 'befoe' -> 'before'), 5.90 catches 5/5
+            # pure typos with 0 dict/proper/stdlib/PATH FPs.
             if layout == "us" and cur_z > 0.0 and not has_apos:
                 if len(low) <= 5:
-                    min_z_omit = max(min_z_omit, 6.0)
+                    min_z_omit = max(min_z_omit, 5.9 if (len(low) == 5 and not is_title) else 6.0)
                     min_z_over_omit = max(min_z_over_omit, 3.9)
                     min_dlm_omit = max(min_dlm_omit, 0.60)
                 else:
@@ -3762,6 +3952,21 @@ class LanguageDetector:
                     min_dlm=min_dlm_ln,
                     allow_compound=False,
                     min_best_lm=-2.05,
+                )
+                if picked is not None:
+                    kind = "insert"
+            if picked is None and len(low) >= 8 and cur_lm <= -2.10:
+                # Long 8+ char OOV non-adjacent stray leading letter (e.g. 'tattention' -> 'attention',
+                # cur_lm=-2.22 diluted by length, clm=-1.28, Δlm=+0.94, z=5.11).
+                # Verified 0 FPs across all 73,445 dict words + stdlib + PATH.
+                picked = _pick(
+                    {low[1:]},
+                    min_z=5.4 if is_title else 4.8,
+                    min_gap=1.3,
+                    min_z_over_cur=3.0,
+                    min_dlm=0.70,
+                    allow_compound=False,
+                    min_best_lm=-1.80,
                 )
                 if picked is not None:
                     kind = "insert"
@@ -4292,7 +4497,12 @@ class LanguageDetector:
                                 continue
                             clm = lm.mean_log_prob(c)
                             dlm = clm - cur_lm
-                            if clm >= -2.05 and dlm >= min_dlm_k:
+                            min_clm_k = (
+                                -2.50
+                                if (is_len7 and z >= 4.8 and cur_lm <= -2.60)
+                                else -2.05
+                            )
+                            if clm >= min_clm_k and dlm >= min_dlm_k:
                                 len_pen = 0.75 if len(c) < len(low) else 0.0
                                 scored_k.append((clm + self.zipf_weight * z - len_pen, z, dlm, c))
                         if scored_k:
@@ -4823,6 +5033,34 @@ class LanguageDetector:
                         _, best_z_a, dlm_a, best_a = scored_anch[0]
                         picked = (best_a, best_z_a, dlm_a)
                         kind = "edit2"
+            if (
+                picked is None
+                and len(low) >= 10
+                and cur_lm <= -2.35
+                and self._en_long_p2_vocab
+            ):
+                # 10+ char OOV anchored 2-edit DL fallback sharing 2-char prefix AND 3-char suffix
+                # (e.g. 'ireversisble' -> 'irreversible', DL=2, z=3.28, cur_lm=-2.96, clm=-1.90, Δlm=+1.05).
+                # Verified 0/2,428 10+ char OOV dict FPs.
+                pref2_l = low[:2]
+                suf3_l = low[-3:]
+                scored_p2: List[Tuple[float, float, float, str]] = []
+                for dl in (-1, 0, 1):
+                    for c, z in self._en_long_p2_vocab.get((pref2_l, len(low) + dl), ()):
+                        if c[-3:] != suf3_l:
+                            continue
+                        d = _dl_le2(low, c)
+                        if d <= 2:
+                            clm = lm.mean_log_prob(c)
+                            dlm = clm - cur_lm
+                            if clm >= -2.05 and dlm >= 0.65:
+                                scored_p2.append((clm + self.zipf_weight * z - 0.25 * d, z, dlm, c))
+                if scored_p2:
+                    scored_p2.sort(reverse=True)
+                    if len(scored_p2) == 1 or (scored_p2[0][0] - scored_p2[1][0]) >= 0.50:
+                        _, best_z_p2, dlm_p2, best_p2 = scored_p2[0]
+                        picked = (best_p2, best_z_p2, dlm_p2)
+                        kind = "edit2"
 
         # O(1) local-permutation multi-rollover fallback for 7+ char OOV English words:
         # 1) 8+ char exact anagram where every letter shifted by <= 2 positions (<= 4 inversions),
@@ -5053,7 +5291,8 @@ class LanguageDetector:
                 )
 
         # Accidental space inserted 1 char from the start or end of a single common English word
-        # (e.g. 't he' -> 'the', 'th e' -> 'the', 'w ith' -> 'with', 'tha t' -> 'that', 'hav e' -> 'have').
+        # (e.g. 't he' -> 'the', 'th e' -> 'the', 'w ith' -> 'with', 'tha t' -> 'that', 'hav e' -> 'have',
+        # 'c ontext' -> 'context', 'p roblem' -> 'problem', 'd ocument' -> 'document').
         if (
             layout == "us"
             and ((len(l1) == 1 and len(l2) >= 2) or (len(l2) == 1 and len(l1) >= 2))
@@ -5064,13 +5303,24 @@ class LanguageDetector:
             single_ch = l1 if len(l1) == 1 else l2
             frag_sp = l2 if len(l1) == 1 else l1
             z_frag_sp = _single_token_zipf(frag_sp, "en")
-            merge_ok = (l1, l2) in _EN_SPACE_MERGE_PAIRS or (
-                single_ch not in ("a", "i", "u", "x", "y", "z")
-                and z_frag_sp < 3.5
-                and zm_sp >= 5.5
-                and self._lms["us"].mean_log_prob(merged_sp) >= -2.10
+            merge_ok = (
+                ((l1, l2) in _EN_SPACE_MERGE_PAIRS and zm_sp >= 5.5)
+                or (
+                    single_ch not in ("a", "i", "u", "x", "y", "z")
+                    and z_frag_sp < 3.5
+                    and zm_sp >= 5.5
+                    and self._lms["us"].mean_log_prob(merged_sp) >= -2.10
+                )
+                or (
+                    len(l1) == 1
+                    and single_ch not in ("a", "i", "u", "x", "y", "z")
+                    and len(l2) >= 4
+                    and z_frag_sp == 0.0
+                    and zm_sp >= 3.8
+                    and self._lms["us"].mean_log_prob(merged_sp) >= -2.35
+                )
             )
-            if merge_ok and zm_sp >= 5.5:
+            if merge_ok:
                 fixed_m = (
                     lead1
                     + ((merged_sp[0].upper() + merged_sp[1:]) if is_cap1 else merged_sp)
@@ -5691,8 +5941,9 @@ class LanguageDetector:
             l2 in _EN_CTX_AFTER_PREV
             and w2.lower() not in self.ignore_words
             and l2 not in self.ignore_words
-            # Never touch capitalized surname 'Yu' / 'YU', 'Ou' / 'OU', 'SE' / 'Se', or 'TIS' / 'Tis'
-            and (l2 not in ("yu", "ou", "se", "tis") or c2.islower())
+            # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
+            # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu')
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
@@ -5724,8 +5975,8 @@ class LanguageDetector:
             and l1 not in self.ignore_words
             and not w1.isupper()
             and not _is_camel_case(w1)
-            # Never touch capitalized 'Amd' / 'AMD', surname 'Yu' / 'YU', 'Ou' / 'OU', or 'SE' / 'Se'
-            and (l1 not in ("amd", "yu", "ou", "se") or c1.islower())
+            # Never touch capitalized 'Amd'/'AMD', 'Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'BNE'/'Bne', 'IU'/'Iu'
+            and (l1 not in ("amd", "yu", "ou", "se", "bne", "iu") or c1.islower())
             and (c1.islower() or (len(c1) >= 2 and c1[0].isupper() and c1[1:].islower()))
             # Skip if w1 ends with sentence-ending punctuation (separate clauses)
             and not w1.endswith((".", "!", "?", ";", ":"))

@@ -837,7 +837,8 @@ class AutoSwitchDaemon:
                     from_parts.append(pw.text)
                     to_parts.append(render_keystrokes(bc_keys, decision.to_layout))
 
-                replay_keys.extend(keys)
+                cur_replay_keys = decision.replay_keys or keys
+                replay_keys.extend(cur_replay_keys)
                 from_parts.append(decision.from_text)
                 to_parts.append(decision.to_text)
                 from_text = " ".join(from_parts)
@@ -855,7 +856,7 @@ class AutoSwitchDaemon:
                 ok = self._perform_mid_word_replace_passthrough(
                     delete_count, replay_keys, decision.to_layout
                 )
-                self._word_buf = list(keys)
+                self._word_buf = list(cur_replay_keys)
                 self._word_mid_switched = True
                 self._flight_recorder.record_decision(
                     "idle_switch",
@@ -941,7 +942,7 @@ class AutoSwitchDaemon:
                 typo = None
 
         if (
-            typo is None
+            (typo is None or typo.kind == "omit")
             and prior_chain
             and prior_chain[-1].layout == current_layout
             and prior_chain[-1].trigger is not None
@@ -950,7 +951,7 @@ class AutoSwitchDaemon:
         ):
             prev_w = prior_chain[-1]
             if not any(ks.code == KEY_SPACE for ks in prev_w.keys):
-                if not is_prefix and len(rendered) >= 4:
+                if typo is None and not is_prefix and len(rendered) >= 4:
                     ctx_res = self.detector.suggest_context_typo(
                         prev_w.keys, keys, current_layout
                     )
@@ -962,7 +963,7 @@ class AutoSwitchDaemon:
                             and ctx_typo.to_text[-1].lower() == rendered[-1].lower()
                         ):
                             typo = ctx_typo
-                if typo is None:
+                if typo is None or typo.kind == "omit":
                     space_typo = self.detector.suggest_space_shift_typo(
                         prev_w.keys, keys, current_layout
                     )
@@ -970,6 +971,7 @@ class AutoSwitchDaemon:
                         space_typo is not None
                         and space_typo.to_text
                         and space_typo.to_text[-1].lower() == rendered[-1].lower()
+                        and (typo is None or "merge" in space_typo.reason)
                     ):
                         typo = space_typo
                         delete_typo_count = len(prev_w.keys) + 1 + len(keys)
@@ -1765,7 +1767,7 @@ class AutoSwitchDaemon:
                 delete_typo_count = len(keys)
                 replaced_prev_word = False
                 if (
-                    typo is None
+                    (typo is None or typo.kind == "omit")
                     and prior_chain
                     and prior_chain[-1].layout == current_layout
                     and prior_chain[-1].trigger is not None
@@ -1785,11 +1787,13 @@ class AutoSwitchDaemon:
                         if last_sp < 0
                         else None
                     )
-                    if space_typo is not None:
+                    if space_typo is not None and (
+                        typo is None or "merge" in space_typo.reason
+                    ):
                         typo = space_typo
                         delete_typo_count = len(prev_w.keys) + 1 + len(keys)
                         replaced_prev_word = True
-                    elif prev_tail_keys:
+                    elif typo is None and prev_tail_keys:
                         ctx_res = self.detector.suggest_context_typo(
                             prev_tail_keys, keys, current_layout
                         )
@@ -1956,7 +1960,10 @@ class AutoSwitchDaemon:
                 delete_count += 1
             from_parts.append(pw.text)
             to_parts.append(render_keystrokes(bc_keys, decision.to_layout))
-        replace_keys.extend(keys)
+        cur_replay_keys = (
+            decision.replay_keys if (decision.replay_keys and not seq_prefix_words) else keys
+        )
+        replace_keys.extend(cur_replay_keys)
         restore_keys.extend(keys)
         if seq_prefix_words:
             from_parts.append(rendered)

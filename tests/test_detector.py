@@ -1160,6 +1160,17 @@ class TestDetector(unittest.TestCase):
             ("experiemmtn", "experiment"),
             ("sundso", "sounds"),
             ("wrkingo", "working"),
+            ("tattention", "attention"),
+            ("tattention.", "attention."),
+            ("tisrelf", "itself"),
+            ("tisrelf,", "itself,"),
+            ("shuld", "should"),
+            ("shold", "should"),
+            ("relly", "really"),
+            ("befoe", "before"),
+            ("ireversisble", "irreversible"),
+            ("ture", "true"),
+            ("ture.", "true."),
             ("uri.valevski@gmial.com", "uri.valevski@gmail.com"),
             ("alice@gamil.com", "alice@gmail.com"),
             ("bob@gmail.con", "bob@gmail.com"),
@@ -1197,6 +1208,11 @@ class TestDetector(unittest.TestCase):
             ("t", "obe", "to be"),
             ("h", "eis", "he is"),
             ("o", "nme", "on me"),
+            ("c", "ontext", "context"),
+            ("c", "omment", "comment"),
+            ("p", "roblem", "problem"),
+            ("d", "ocument", "document"),
+            ("w", "orking", "working"),
         ]:
             res_ss = self.det.suggest_space_shift_typo(
                 string_to_keystrokes(w1, "us"), string_to_keystrokes(w2, "us"), "us"
@@ -1208,6 +1224,8 @@ class TestDetector(unittest.TestCase):
             ("f", "or"), ("h", "is"), ("h", "as"), ("w", "as"), ("c", "an"),
             ("on", "e"), ("no", "t"), ("you", "r"), ("a", "bout"), ("x", "or"), ("T", "he"),
             ("inf", "or"), ("fort", "he"), ("not", "his"), ("on", "his"), ("T", "odo"),
+            ("x", "axis"), ("f", "string"), ("c", "style"), ("c", "lang"),
+            ("p", "val"), ("m", "alloc"), ("g", "mail"), ("n", "ginx"), ("C", "ontext"),
         ]:
             self.assertIsNone(
                 self.det.suggest_space_shift_typo(
@@ -1289,6 +1307,9 @@ class TestDetector(unittest.TestCase):
             "software-factory", "auto-scaler", "grid-cols", "flex-shrink", "bg-slate",
             "--factorty", "x-ray", "UTF-8", "react-dom", "node-gyp", "py-yaml",
             "SIGTTIN", "mcommerce", "Rieman", "issue0", "var0", "item0",
+            "pap", "tst", "bne", "iu", "yt", "prpose", "neded", "campign", "provde", "trned",
+            "omments", "poposed", "erform", "defned", "deined", "Shuld", "Relly",
+            "Ture", "fisable",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1314,14 +1335,69 @@ class TestDetector(unittest.TestCase):
             ("בפופריל", "בפרופיל"),
             ("פופריל", "פרופיל"),
             ("שכאיול", "שכאילו"),
+            ("פעממיים", "פעמיים"),
         ]:
             res_he = self.det.suggest_minor_typo(string_to_keystrokes(typed_he, "il"), "il")
             self.assertIsNotNone(res_he, f"Expected Hebrew typo fix for {typed_he!r} -> {expected_he!r}")
             self.assertEqual(res_he.to_text, expected_he)
-        for safe_he_omit in ("אומים", "המלחה", "פילות", "להאין", "להכיס", "שהכרזתי", "ושהמטרה", "לעדין"):
+        for safe_he_omit in (
+            "אומים", "המלחה", "פילות", "להאין", "להכיס", "שהכרזתי", "ושהמטרה", "לעדין",
+            "מקוממות", "מקוררות", "ייאללה",
+        ):
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe_he_omit, "il"), "il"),
                 f"False positive Hebrew typo fix on {safe_he_omit!r}",
+            )
+
+        # US->IL quality guard: English typo + trailing apostrophe ('etcx'' -> 'קאבס,') must NOT
+        # false-switch to obscure poor-LM Hebrew, while real Hebrew(+comma) & elongated words still switch,
+        # and wrong-layout double-tap ('pgnnhho' -> 'פעממיים') fixes to 'פעמיים' (preserving 'ייאללה'/'סבבבה').
+        self.assertIsNone(
+            self.det.detect(string_to_keystrokes("etcx'", "us"), "us", ["us", "il"], context_words=0)
+        )
+        for hw in ("שלום,", "טוב,", "תודה,", "בסדר,", "אבל,", "כאילו,", "תמצמץ", "ווטסאפ"):
+            dec_hw = self.det.detect(string_to_keystrokes(hw, "il"), "us", ["us", "il"], context_words=0)
+            self.assertIsNotNone(dec_hw, f"Expected US->IL switch for {hw!r}")
+            self.assertEqual(dec_hw.to_text, hw)
+        dec_pg = self.det.detect(string_to_keystrokes("pgnnhho", "us"), "us", ["us", "il"], context_words=0)
+        self.assertIsNotNone(dec_pg)
+        self.assertEqual(dec_pg.to_text, "פעמיים")
+        self.assertIsNotNone(dec_pg.replay_keys)
+        dec_hh = self.det.detect(string_to_keystrokes("hhtkkv", "us"), "us", ["us", "il"], context_words=0)
+        self.assertIsNotNone(dec_hh)
+        self.assertEqual(dec_hh.to_text, "ייאללה")
+        self.assertIsNone(dec_hh.replay_keys)
+
+        # English context disambiguation for tst / bne / iu / neded / prpose + negative safety
+        for prev_w, cur_w, exp_txt, exp_rep in [
+            ("we'll", "tst.", "test.", False),
+            ("should", "bne", "be", False),
+            ("bne", "able", "be able", True),
+            ("may", "iu", "i", False),
+            ("iu", "think", "i think", True),
+            ("if", "neded).", "needed).", False),
+            ("as", "neded", "needed", False),
+            ("can", "prpose", "propose", False),
+            ("on", "prpose", "purpose", False),
+        ]:
+            res_c = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_w, "us"), string_to_keystrokes(cur_w, "us"), "us"
+            )
+            self.assertIsNotNone(res_c, f"Expected ctx fix for ({prev_w!r}, {cur_w!r})")
+            self.assertEqual(res_c[0].to_text, exp_txt)
+            self.assertEqual(res_c[1], exp_rep)
+        for prev_s, cur_s in [
+            ("the", "tst"), ("to", "tst"), ("we'll", "TST"), ("in", "tst"),
+            ("to", "bne"), ("should", "BNE"), ("BNE", "able"), ("bne", "r0"),
+            ("5000", "iu"), ("may", "IU"), ("does", "iu"), ("IU", "think"),
+            ("it", "neded"), ("we", "neded"), ("they", "neded"),
+            ("the", "pap?"), ("don't", "yt"), ("do", "yt"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_s, "us"), string_to_keystrokes(cur_s, "us"), "us"
+                ),
+                f"False positive ctx fix on ({prev_s!r}, {cur_s!r})",
             )
 
         # Wrong-layout + minor-typo back-correction for 6-char OOV Hebrew swap ('afthuk' -> 'שכאילו')

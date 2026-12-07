@@ -1637,6 +1637,16 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("software-factorty landing page", "software-factory landing page "),
             ("might want to experiemmtn on this", "might want to experiment on this "),
             ("sundso good", "sounds good "),
+            ("thanks for paying tattention.", "thanks for paying attention. "),
+            ("and we'll tst.", "and we'll test. "),
+            ("edit the document by tisrelf,", "edit the document by itself, "),
+            ("and i shuld bne able to easily", "and i should be able to easily "),
+            ("and ireversisble notice", "and irreversible notice "),
+            ("version history the c ontext", "version history the context "),
+            ("may iu change the main doc", "may i change the main doc "),
+            ("correct stuff there if neded).", "correct stuff there if needed). "),
+            ("claire can prpose edits,", "claire can propose edits, "),
+            ("that won't be ture.", "that won't be true. "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -1943,6 +1953,37 @@ class TestDaemonPassthrough(unittest.TestCase):
         )
         self.assertEqual(d_yn3.text, "ראיתי טמקא ")
         self.assertEqual(d_yn3.layout, "il")
+
+        # Report #2: idle pause fixes 'paying tattention.' -> 'paying attention.' without Space/Enter
+        d_ta, dm_ta = self._make_daemon("us")
+        dm_ta.process_events(
+            _tap_keystrokes(d_ta, string_to_keystrokes("paying", "us"), trailing_space=True)
+            + _tap_keystrokes(d_ta, string_to_keystrokes("tattention.", "us"), trailing_space=False)
+        )
+        self.assertTrue(dm_ta._try_idle_correction(now=dm_ta._last_key_time + 0.40))
+        self.assertEqual(d_ta.text, "paying attention.")
+
+        # Report #3: "etcx' " at ctx=0 in US must NOT false-switch to Hebrew 'קאבס, '
+        d_ex, dm_ex = self._make_daemon("us")
+        dm_ex.process_events(_tap_keystrokes(d_ex, string_to_keystrokes("etcx'", "us"), trailing_space=True))
+        self.assertEqual(d_ex.text, "etcx' ")
+        self.assertEqual(d_ex.layout, "us")
+
+        # Report #5: 'pgnnhho ' switches US->IL and fixes double-tap typo -> 'פעמיים '
+        d_pg, dm_pg = self._make_daemon("us")
+        dm_pg.process_events(_tap_keystrokes(d_pg, string_to_keystrokes("pgnnhho", "us"), trailing_space=True))
+        self.assertEqual(d_pg.text, "פעמיים ")
+        self.assertEqual(d_pg.layout, "il")
+
+        # Report #11: idle pause on 'the c ontext.' merges into 'the context.' (never 'the c context.')
+        d_co, dm_co = self._make_daemon("us")
+        dm_co.process_events(
+            _tap_keystrokes(d_co, string_to_keystrokes("the", "us"), trailing_space=True)
+            + _tap_keystrokes(d_co, string_to_keystrokes("c", "us"), trailing_space=True)
+            + _tap_keystrokes(d_co, string_to_keystrokes("ontext.", "us"), trailing_space=False)
+        )
+        self.assertTrue(dm_co._try_idle_correction(now=dm_co._last_key_time + 0.40))
+        self.assertEqual(d_co.text, "the context.")
 
     def test_late_shift_symbol_rollover_and_safety(self) -> None:
         """Hardware-timed inverted Shift+symbol chord (e.g. pressing KEY_0 6ms before RightShift
